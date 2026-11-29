@@ -3283,9 +3283,20 @@ const TutoringPage = {
   },
 
   async sendHwToStudentTelegram(studentId, lessonId = null) {
-    const st = this.students.find(s => s.id === studentId);
+    let st = this.students.find(s => s.id === studentId);
     if (!st) return UI.toast('Выберите ученика', 'warning');
-    const dossier = this.parseStudentDossier(st);
+    let dossier = this.parseStudentDossier(st);
+
+    if (!dossier.tgId && !dossier.tgUser) {
+      try {
+        const freshStudents = await DB.getStudents();
+        if (Array.isArray(freshStudents) && freshStudents.length > 0) {
+          this.students = freshStudents;
+          st = this.students.find(s => s.id === studentId) || st;
+          dossier = this.parseStudentDossier(st);
+        }
+      } catch (_) {}
+    }
 
     if (!dossier.tgId && !dossier.tgUser) {
       UI.toast(`Ученик ${st.name} ещё не подключён к ТГ-боту — копирую ссылку-приглашение!`, 'info');
