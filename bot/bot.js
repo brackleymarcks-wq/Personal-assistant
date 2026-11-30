@@ -9120,6 +9120,9 @@ ${rpObj.history.join('\n')}
       }
       if (msg.voice || msg.video_note) {
         await bot.forwardMessage(ADMIN_CHAT_ID, chatId, msg.message_id).catch(() => {});
+        if (!isFinalTurn && studentText) {
+          await sendCleanMessage(ADMIN_CHAT_ID, `🎤 [Расшифровка голосового от ${actor.displayLabel} — Мини-ролевка]:\n«${studentText}»`).catch(() => {});
+        }
       }
       return;
     }
