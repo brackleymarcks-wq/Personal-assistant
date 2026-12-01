@@ -9552,6 +9552,38 @@ ${routerAcademic ? `АКАДЕМИЧЕСКАЯ СПРАВКА ПО ГРАММА�
       }
     }
 
+    // Жесткий детерминированный перехват отчётов по неоплаченным урокам / долгам (БЕЗ галлюцинаций ИИ!)
+    const isPaymentReportQuery = /(?:неоплач|долг|к оплате|статус оплат|по оплат|расч[её]т.*оплат|отч[её]т.*(?:урок|оплат)|сумм.*урок|сколько.*долж)/i.test(textToProcess)
+      && !/(?:отметь|отметить|оплатил|оплатила|оплатили|заплатил|перевел|перевела|прислал.*оплат)/i.test(textToProcess);
+    if (isPaymentReportQuery) {
+      bot.sendChatAction(chatId, 'typing');
+      const user = await getUser();
+      const { data: allSt } = await db.from('students').select('*').eq('user_id', user.id).order('name');
+      const matchedSt = matchStudent(allSt || [], textToProcess);
+      if (matchedSt) {
+        const rep = await buildParentPaymentStatusMessage(matchedSt);
+        await sendCleanMessage(chatId, rep.text);
+        return;
+      } else {
+        let grandTotal = 0;
+        let grandCount = 0;
+        const blocks = [];
+        for (const st of (allSt || [])) {
+          const p = await buildParentPaymentStatusMessage(st);
+          if (p.unpaidCount > 0) {
+            grandTotal += p.totalAmount;
+            grandCount += p.unpaidCount;
+            blocks.push(`• *${st.name}*: ${p.unpaidCount} неоплач. ур. — *${p.totalAmount} BYN*`);
+          }
+        }
+        const summaryMsg = blocks.length > 0
+          ? `💳 *Неоплаченные уроки по всем ученикам (данные из базы):*\n\n${blocks.join('\n')}\n\n━━━━━━━━━━━━━━\n💵 *Итого к получению:* *${grandTotal} BYN* (${grandCount} ур.)\n\n_Чтобы получить детальный список дат по конкретному ученику — напиши, например: «долг Нелли»._`
+          : '✅ Все проведённые уроки у всех учеников полностью оплачены!';
+        await sendCleanMessage(chatId, summaryMsg);
+        return;
+      }
+    }
+
     if (progressQueryRegex.test(textToProcess.trim())) {
       bot.sendChatAction(chatId, 'typing');
       const { data: allSt } = await db.from('students').select('*').order('name');
