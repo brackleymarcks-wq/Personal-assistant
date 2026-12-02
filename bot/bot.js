@@ -77,15 +77,14 @@ function rotateAIKey() {
   }
   return null;
 }
-const deadBotModels = ['gpt-4o', 'google/gemma-4-31b-it:free', 'google/gemma-3-27b-it:free', 'nvidia/nemotron-3-ultra-550b-a55b:free', 'qwen/qwen3-235b-a22b:free'];
+const deadBotModels = ['gpt-4o', 'google/gemma-4-31b-it:free', 'google/gemma-3-27b-it:free', 'cohere/north-mini-code:free', 'dots-studio/dots-3-note-preview:free', 'qwen/qwen3-235b-a22b:free'];
 const AI_MODEL = (useOpenRouterOverride || deadBotModels.includes(process.env.AI_MODEL))
   ? 'baidu/ernie-5.5-flash-preview:free'
   : process.env.AI_MODEL;
 const FALLBACK_MODELS = [
   'baidu/ernie-5.5-flash-preview:free',
-  'cohere/north-mini-code:free',
+  'nvidia/nemotron-3-ultra-550b-a55b:free',
   'recursive/flint-v1.0:free',
-  'dots-studio/dots-3-note-preview:free',
   'openrouter/free'
 ];
 const recentUrls = new Map();
@@ -8911,19 +8910,23 @@ ${reportsHistory || 'пока нет проведённых уроков'}
           const buildOcrPrompt = (hasAttachedCards, numCards) => `Ты — добрый, чуткий, внимательный и профессиональный детский преподаватель английского языка для ученика ${actor.name} (${st.grade || 'школьник'}).
 Ученик прислал изображение в чат.
 
-СНАЧАЛА ПРОВЕРЬ ИЗОБРАЖЕНИЕ 1:
-- Это действительно фото рукописной тетрадки / листа бумаги / рабочей тетради с письменным заданием по английскому?
-- Если на Изображении 1 НЕТ тетради/письменной работы (например, это скриншот экрана телефона или Telegram-чата, мем, селфи, картинка из интернета или пустой лист) — ОБЯЗАТЕЛЬНО начни ответ строго с тега [NOT_NOTEBOOK] и по-доброму объясни, что на фото не тетрадка, и попроси прислать именно фото написанного от руки задания в тетради!
+СНАЧАЛА ОПРЕДЕЛИ ТИП ИЗОБРАЖЕНИЯ 1 (СТРОГО ОДИН ИЗ 3 ВАРИАНТОВ):
+1) НЕ ТЕТРАДЬ: если на Изображении 1 НЕТ тетради/учебника/письменной работы (например, скриншот Telegram-чата, мем, селфи, картинка из интернета или пустой лист) — начни ответ СТРОГО с тега [NOT_NOTEBOOK] и по-доброму попроси прислать фото написанного от руки задания.
+2) ШКОЛЬНОЕ / ДРУГОЕ ДЗ ПО АНГЛИЙСКОМУ: если на Изображении 1 ЕСТЬ рукописная тетрадка, упражнение или сочинение на английском, НО оно НЕ совпадает с темой нашего урока ("${lastLs?.topic || 'Практика'}") и не совпадает с нашей PNG-карточкой (например, школьное сочинение, упражнение из школьного учебника на другую тему) — начни ответ СТРОГО с тега [SCHOOL_HW], И ОБЯЗАТЕЛЬНО ПОЛНОСТЬЮ ПРОВЕРЬ И ПОМОГИ УЧЕНИКУ С ЭТИМ ШКОЛЬНЫМ ЗАДАНИЕМ:
+   - 🔍 Расшифруй, что написал ученик (или что задано в упражнении).
+   - ✅ Похвали за старание и правильные места.
+   - 💡 Подробно, по-доброму разбери каждую ошибку (грамматика, правописание, артикли, времена) и напиши, как сказать/написать правильно.
+   - ✏️ Если это упражнение с пропусками — помоги разобрать по правилу, как его выполнить.
+3) НАШЕ ДЗ ПО КАРТОЧКЕ УРОКА: если работа в тетради соответствует теме нашего урока / выданной карточке — отвечай БЕЗ спец-тегов в начале.
 
-${hasAttachedCards ? `Если это тетрадка — к сообщению прикреплены изображения:
-- Изображение 1: Фото тетрадки ученика с рукописными ответами.
-- Изображение 2${numCards > 1 ? ' и 3' : ''}: Исходная PNG-карточка с письменным заданием, выданная преподавателем к этому уроку.
-Сопоставь написанные учеником в тетради предложения напрямую с заданием на выданной PNG-карточке!\n` : ''}
-${cardTasks ? `ЭТАЛОННЫЕ ЗАДАНИЯ/ОТВЕТЫ К УРОКУ:\n${cardTasks}\n` : ''}
-Тема урока: "${lastLs?.topic || 'Практика английского языка'}".
-Заданное письменное ДЗ: "${cleanHw || 'Выполнить письменное упражнение с карточки в тетради'}".
+${hasAttachedCards ? `К сообщению прикреплены изображения:
+- Изображение 1: Фото тетрадки ученика.
+- Изображение 2${numCards > 1 ? ' и 3' : ''}: Исходная PNG-карточка с письменным заданием, выданная преподавателем к этому уроку.\n` : ''}
+${cardTasks ? `ЭТАЛОННЫЕ ЗАДАНИЯ/ОТВЕТЫ К НАШЕМУ УРОКУ:\n${cardTasks}\n` : ''}
+Тема нашего урока: "${lastLs?.topic || 'Практика английского языка'}".
+Заданное письменное ДЗ к нашему уроку: "${cleanHw || 'Выполнить письменное упражнение с карточки в тетради'}".
 
-Если на Изображении 1 действительно тетрадка с письменной работой, проверь её:
+Если это вариант 3 (НАШЕ ДЗ ПО УРОКУ), проверь работу:
 1. 🔍 Что написано в тетрадке (расшифруй каждую строчку/номер, как написал ребёнок).
 2. 🎯 Сопоставь с выданным заданием (номера 1, 2, 3... или предложения с PNG-карточки).
 3. ✅ Похвали за правильные ответы (с добрыми детскими эмодзи).
@@ -8953,7 +8956,7 @@ ${cardTasks ? `ЭТАЛОННЫЕ ЗАДАНИЯ/ОТВЕТЫ К УРОКУ:\n${
           console.error('Vision OCR error:', visionErr.message);
         }
 
-        // Reject non-notebook images (e.g. Telegram chat screenshots, random pictures) without marking HW as done!
+        // 1) Reject non-notebook images (e.g. Telegram chat screenshots, random pictures) without marking HW as done!
         if (!visionFailed && /^\[NOT_NOTEBOOK\]/i.test(ocrAnalysis.trim())) {
           const rejectText = ocrAnalysis.replace(/^\[NOT_NOTEBOOK\]\s*/i, '').trim()
             || `Похоже, это не фото тетрадки с письменным заданием 😊 Пришли, пожалуйста, именно фото написанного от руки ДЗ в тетради, и я сразу проверю и зачту его!`;
@@ -8963,6 +8966,26 @@ ${cardTasks ? `ЭТАЛОННЫЕ ЗАДАНИЯ/ОТВЕТЫ К УРОКУ:\n${
           await bot.sendPhoto(ADMIN_CHAT_ID, largestPhoto.file_id, {
             caption: `📸 [Фото от ученика — НЕ тетрадь, ДЗ НЕ зачтено]\n👤 Ученик: ${actor.displayLabel}${msg.caption ? '\n💬 Подпись: ' + msg.caption : ''}\n🤖 Ответ бота: ${rejectText.slice(0, 350)}`
           }).catch(() => {});
+          return;
+        }
+
+        // 2) Auto-detected SCHOOL / OTHER English HW: check & help immediately, but keep tutor's lesson HW separate (NOT marked done!)
+        if (!visionFailed && /^\[SCHOOL_HW\]/i.test(ocrAnalysis.trim())) {
+          const schoolFeedback = ocrAnalysis.replace(/^\[SCHOOL_HW\]\s*/i, '').trim();
+          const studentSchoolMsg =
+            `🎒 *Проверка школьного ДЗ для ${actor.name}!* ✨\n\n` +
+            `${schoolFeedback}\n\n` +
+            `📌 _Я увидел, что это твоё школьное задание, поэтому проверил и помог разобрать его отдельно! А когда сделаешь письменное ДЗ по нашему уроку «${lastLs?.topic || 'Английский'}» — просто пришли его фото сюда, и я зачту его в прогресс!_ 💪`;
+          await sendCleanMessage(chatId, studentSchoolMsg, {
+            reply_markup: buildStudentKeyboard(st, lastLs, chatId)
+          });
+          await bot.sendPhoto(ADMIN_CHAT_ID, largestPhoto.file_id, {
+            caption: `🎒 [ШКОЛЬНОЕ ДЗ — проверено ботом отдельно, ДЗ по нашему уроку НЕ зачтено]\n👤 Ученик: ${actor.displayLabel}${msg.caption ? '\n💬 Подпись: ' + msg.caption : ''}`
+          }).catch(() => {});
+          await sendCleanMessage(ADMIN_CHAT_ID,
+            `🎒 [Копия разбора ШКОЛЬНОГО ДЗ для ${actor.displayLabel}]:\n\n${schoolFeedback}`,
+            { reply_markup: { inline_keyboard: [[{ text: '🎤 Ответить ученику (голосом/текстом)', callback_data: `teacher_reply_st:${st.id}` }]] } }
+          ).catch(() => {});
           return;
         }
 
@@ -9553,8 +9576,12 @@ ${routerAcademic ? `АКАДЕМИЧЕСКАЯ СПРАВКА ПО ГРАММА�
     }
 
     // Жесткий детерминированный перехват отчётов по неоплаченным урокам / долгам (БЕЗ галлюцинаций ИИ!)
-    const isPaymentReportQuery = /(?:неоплач|долг|к оплате|статус оплат|по оплат|расч[её]т.*оплат|отч[её]т.*(?:урок|оплат)|сумм.*урок|сколько.*долж)/i.test(textToProcess)
-      && !/(?:отметь|отметить|оплатил|оплатила|оплатили|заплатил|перевел|перевела|прислал.*оплат)/i.test(textToProcess);
+    const isMarkPaidCmd = /(?:отметь|отметить|пометь|поставь.*оплач)/i.test(textToProcess)
+      || (!/\?/.test(textToProcess) && /(?:оплатил|оплатила|оплатили|заплатил|перевел|перевела|прислал.*оплат)/i.test(textToProcess) && !/(?:не\s+оплат|кто\s+оплат|ли\b)/i.test(textToProcess));
+    const isPaymentReportQuery = !isMarkPaidCmd && (
+      /(?:неоплач|долг|к оплате|статус оплат|по оплат|расч[её]т.*оплат|отч[её]т.*(?:урок|оплат)|сумм.*урок|сколько.*долж)/i.test(textToProcess)
+      || (/\?|ли\b|кто\b/i.test(textToProcess) && /(?:оплат|заплат|долж)/i.test(textToProcess))
+    );
     if (isPaymentReportQuery) {
       bot.sendChatAction(chatId, 'typing');
       const user = await getUser();
