@@ -77,15 +77,15 @@ function rotateAIKey() {
   }
   return null;
 }
-const deadBotModels = ['gpt-4o', 'google/gemma-4-31b-it:free', 'google/gemma-3-27b-it:free', 'cohere/north-mini-code:free', 'dots-studio/dots-3-note-preview:free', 'qwen/qwen3-235b-a22b:free'];
+const deadBotModels = ['gpt-4o', 'google/gemma-4-31b-it:free', 'google/gemma-3-27b-it:free', 'cohere/north-mini-code:free', 'dots-studio/dots-3-note-preview:free', 'recursive/flint-v1.0:free', 'qwen/qwen3-235b-a22b:free'];
 const AI_MODEL = (useOpenRouterOverride || deadBotModels.includes(process.env.AI_MODEL))
-  ? 'baidu/ernie-5.5-flash-preview:free'
+  ? 'nvidia/nemotron-3-ultra-550b-a55b:free'
   : process.env.AI_MODEL;
 const FALLBACK_MODELS = [
-  'baidu/ernie-5.5-flash-preview:free',
   'nvidia/nemotron-3-ultra-550b-a55b:free',
-  'recursive/flint-v1.0:free',
-  'openrouter/free'
+  'nvidia/nemotron-3.5-super-vl:free',
+  'openrouter/free',
+  'baidu/ernie-5.5-flash-preview:free'
 ];
 const recentUrls = new Map();
 const isOpenRouter = AI_API_URL.includes('openrouter');
@@ -5269,7 +5269,7 @@ async function askAI(userMessage, context = '', imageUrl = null, disableTools = 
           `\n⚠️ СТРОГОЕ ПРАВИЛО: НИКОГДА не выдумывай встречи или задачи, которых НЕТ в списках выше! Называй только реальные даты, время по Минску и точные названия из базы! Если спрашивают про события дальше 60 дней — вызови get_events.`;
       } catch (_) {}
     }
-    const advisorHint = '\n\nПРАВИЛО ПРОАКТИВНОГО АССИСТЕНТА: Если Игорь спрашивает о делах, встречах, планах на день/неделю или с чего начать — опирайся на реальные списки выше (и при необходимости вызывай get_tasks / get_events), раздели задачи на важные (Высокий приоритет / горящий дедлайн / до встречи) и второстепенные (Низкий / можно перенести), и дай чёткий совет, от чего отталкиваться в первую очередь.';
+    const advisorHint = '\n\nПРАВИЛО ПРОАКТИВНОГО АССИСТЕНТА: Если Игорь спрашивает о делах, встречах, планах на день/неделю или с чего начать — опирайся на реальные списки выше (и при необходимости вызывай get_tasks / get_events), раздели задачи на важные и второстепенные и дай чёткий совет.\nПРАВИЛО НАПОМИНАНИЙ vs ЗАДАЧ: Если Игорь просит «напомни / поставь напоминание / не забыть ...» (например: «поставь напоминание купить книгу», «напомни позвонить в 18:00») — ВСЕГДА создавай именно НАПОМИНАНИЕ в Календарь через `create_event` (сфера Личное, длительность 30 мин), а НЕ задачу в `create_task`! Если время не указано — ставь на сегодня через 1–2 часа (или на завтра в 10:00, если уже вечер) и чётко напиши, во сколько придёт напоминание.';
     systemInstruction = `${SYSTEM_PROMPT}\n\n${USER_CONTEXT}\n\nТЕКУЩЕЕ ВРЕМЯ МИНСК (GMT+3): ${timeStr}${calendarContext}${liveScheduleSnapshot}${advisorHint}${extraCtx}${context ? '\n\n' + context : ''}`;
   }
 
@@ -5432,6 +5432,13 @@ async function callAPI(systemInstruction, messages, retryCount = 0, isVision = f
       else if (errJson.message) errMsg = errJson.message;
     } catch(e) {}
     
+    // On 429/404/5xx on OpenRouter, immediately switch to the next live fallback model first!
+    if ((res.status >= 500 || res.status === 429 || res.status === 404 || res.status === 400) && isOpenRouter && !isVision && retryCount < FALLBACK_MODELS.length - 1) {
+      const nextFallback = FALLBACK_MODELS[retryCount + 1] || 'openrouter/free';
+      console.warn(`Switching to fallback model: ${nextFallback} after status ${res.status} (${errMsg.slice(0, 80)})`);
+      return callAPI(systemInstruction, messages, retryCount + 1, isVision, nextFallback, disableTools, customTools);
+    }
+
     // Check if key is rate-limited or unauthorized and we have a backup key in pool
     if ((res.status === 401 || res.status === 402 || res.status === 403 || res.status === 429 || errMsg.includes('free-models-per-day') || errMsg.includes('Rate limit') || errMsg.includes('Authentication') || errMsg.includes('User not found')) && retryCount < 3) {
       const newKey = rotateAIKey();
@@ -5442,11 +5449,6 @@ async function callAPI(systemInstruction, messages, retryCount = 0, isVision = f
     }
 
     if ((res.status >= 500 || res.status === 429 || res.status === 404 || res.status === 401) && retryCount < 2) {
-      if (isOpenRouter && !isVision) {
-        const nextFallback = FALLBACK_MODELS[retryCount + 1] || 'openrouter/free';
-        console.warn(`Switching to fallback model: ${nextFallback} after status ${res.status}`);
-        return callAPI(systemInstruction, messages, retryCount + 1, isVision, nextFallback, disableTools, customTools);
-      }
       if (res.status >= 500) {
         console.warn('Server error ' + res.status + '. Retrying in 2s...');
         await new Promise(r => setTimeout(r, 2000));
@@ -5480,7 +5482,7 @@ async function callAPI(systemInstruction, messages, retryCount = 0, isVision = f
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${getActiveAIKey()}` },
         body: JSON.stringify({
-          model: 'nvidia/nemotron-3.5-lightning:free',
+          model: 'openrouter/free',
           messages: [
             { role: 'system', content: systemInstruction + '\nОТВЕЧАЙ ТОЛЬКО ОБЫЧНЫМ ТЕКСТОМ, ФУНКЦИИ И ИНСТРУМЕНТЫ ОТКЛЮЧЕНЫ.' },
             ...safeMessages
@@ -7724,8 +7726,27 @@ ${shwAcademic ? `\nАКАДЕМИЧЕСКАЯ СПРАВКА (${shwAcademic.sour
 Пиши дружелюбно (обращайся на "ты"), без заумных терминов, используй эмодзи для наглядности.
 КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО использовать звездочки markdown (** или *)! Пиши чистый текст без звездочек!`;
 
-      const planRes = await executeFunctionCall('generate_lesson_plan', { prompt: explainPrompt });
-      let explanation = planRes.generated_plan || 'Не удалось составить разбор.';
+      let explanation = '';
+      if (req.photoFileId || req.photoUrl) {
+        try {
+          const pLink = req.photoFileId ? await bot.getFileLink(req.photoFileId) : req.photoUrl;
+          let imgPayload = pLink;
+          const pRes = await fetch(pLink);
+          if (pRes.ok) {
+            const pBuf = await pRes.arrayBuffer();
+            imgPayload = `data:image/jpeg;base64,${Buffer.from(pBuf).toString('base64')}`;
+          }
+          const visionPrompt = explainPrompt + '\n\nВАЖНО: К сообщению приложено ФОТО школьного задания/тетрадки ученика! Внимательно прочитай ВСЁ, что написано на фото (рукописный или печатный текст), проверь каждую строчку, похвали за правильное, разбери каждую ошибку и напиши правильный вариант!';
+          const vReply = await askAI(visionPrompt, '', [imgPayload], true, true, null, true);
+          if (vReply && !/Не удалось получить ответ/i.test(vReply)) explanation = vReply;
+        } catch (vErr) {
+          console.error('approve_shw Vision error:', vErr.message);
+        }
+      }
+      if (!explanation) {
+        const planRes = await executeFunctionCall('generate_lesson_plan', { prompt: explainPrompt });
+        explanation = planRes.generated_plan || 'Не удалось составить разбор.';
+      }
       if (shwAcademic) explanation += `\n\n📚 Источник правила: ${shwAcademic.sourceName}`;
 
       const studentMsg = `🎓 *Игорь одобрил разбор твоего школьного задания!* 🌟\n\n${explanation}\n\n_Если что-то осталось непонятным — напиши мне, разберём подробнее!_ 💪`;
@@ -8821,10 +8842,75 @@ ${reportsHistory || 'пока нет проведённых уроков'}
     const isPhotoSubmission = !!(msg.photo && msg.photo.length > 0);
     const isVoiceSubmission = !!(msg.voice || msg.video_note);
     
-    // Check if this is a School Homework request
-    const isSchoolHw = activeSchoolHwRequests.has(String(chatId)) ||
-      (msg.caption && /школ|school|в школе|школьн/i.test(msg.caption)) ||
-      (studentText && /школ|school|в школе|школьн/i.test(studentText));
+    // Check if this is a School Homework request (НЕ перехватываем обычные новости типа «в школе получил 8»!)
+    const isExplicitSchoolPhoto = isPhotoSubmission && (
+      activeSchoolHwRequests.has(String(chatId)) ||
+      (msg.caption && /школ|school|в школе|школьн|проверь|помоги/i.test(msg.caption))
+    );
+    const isExplicitSchoolText = !isPhotoSubmission && (
+      activeSchoolHwRequests.has(String(chatId)) ||
+      /(?:помоги|проверь|разбери|объясни|реши|сдела).*школ|школьн\w*\s+(?:дз|домаш|задан|упражн|сочинен|текст)/i.test(studentText || '')
+    );
+    const isSchoolHw = isExplicitSchoolPhoto || isExplicitSchoolText;
+
+    if (isExplicitSchoolPhoto) {
+      // СРАЗУ проверяем школьное фото через Vision ИИ (не заставляя ребёнка ждать, и НЕ засчитывая за карточку нашего урока!)
+      activeSchoolHwRequests.delete(String(chatId));
+      bot.sendChatAction(chatId, 'typing');
+      const photoIndex = msg.photo.length > 1 ? msg.photo.length - 2 : 0;
+      const largestPhoto = msg.photo[msg.photo.length - 1];
+      let base64SchoolImg = null;
+      try {
+        const pLink = await bot.getFileLink(msg.photo[photoIndex].file_id);
+        base64SchoolImg = pLink;
+        const pRes = await fetch(pLink);
+        if (pRes.ok) {
+          const pBuf = await pRes.arrayBuffer();
+          base64SchoolImg = `data:image/jpeg;base64,${Buffer.from(pBuf).toString('base64')}`;
+        }
+      } catch (_) {}
+
+      const lastLsSch = await getLatestLessonWithMaterials(st.id);
+      const schoolVisionPrompt = `Ты — добрый, внимательный и сильный преподаватель английского языка для ученика ${actor.name} (${st.grade || 'школьник'}).
+Ученик прислал ФОТО своего ШКОЛЬНОГО задания по английскому (сочинение, тетрадь или упражнение из учебника).
+Комментарий ученика: "${msg.caption || 'Проверь, пожалуйста, моё школьное ДЗ'}".
+
+ТВОЯ ЗАДАЧА:
+1. 🔍 Внимательно расшифруй, что написано на фото (каждое предложение или пункт).
+2. ✅ Похвали за старание и удачные фразы.
+3. 💡 Подробно, по-доброму разбери каждую ошибку (грамматика, артикли, времена, орфография) и объясни просто, ПОЧЕМУ так правильно.
+4. ✏️ Напиши чистый исправленный вариант текста/ответов, чтобы ребёнок мог легко исправить у себя в тетради.
+Пиши тепло (на "ты"), с эмодзи, без звёздочек **!`;
+
+      let schoolFeedback = '';
+      if (base64SchoolImg) {
+        try {
+          const vRes = await askAI(schoolVisionPrompt, '', [base64SchoolImg], true, true, null, true);
+          if (vRes && !/Не удалось получить ответ/i.test(vRes)) schoolFeedback = vRes;
+        } catch (se) {
+          console.error('Direct school photo Vision error:', se.message);
+        }
+      }
+      if (!schoolFeedback) {
+        schoolFeedback = `Я получил твоё фото школьного задания и уже передал его Игорю! Если текст на фото мелкий — можешь сфотографировать поближе или переписать пару предложений, и я сразу помогу разобрать! 💪`;
+      }
+
+      const studentSchoolMsg =
+        `🎒 *Проверка твоего школьного ДЗ, ${actor.name}!* ✨\n\n` +
+        `${schoolFeedback}\n\n` +
+        `📌 _Это твоё школьное задание — я разобрал его отдельно (оно не засчитывается вместо нашей карточки по уроку «${lastLsSch?.topic || 'Английский'}»). Если остались вопросы — пиши!_ 😊`;
+      await sendCleanMessage(chatId, studentSchoolMsg, {
+        reply_markup: buildStudentKeyboard(st, lastLsSch, chatId)
+      });
+      await bot.sendPhoto(ADMIN_CHAT_ID, largestPhoto.file_id, {
+        caption: `🎒 [ШКОЛЬНОЕ ДЗ — проверено ботом сразу, ДЗ по нашему уроку НЕ зачтено]\n👤 Ученик: ${actor.displayLabel}${msg.caption ? `\n💬 Подпись: «${msg.caption}»` : ''}`
+      }).catch(() => {});
+      await sendCleanMessage(ADMIN_CHAT_ID,
+        `🎒 [Копия разбора ШКОЛЬНОГО ДЗ для ${actor.displayLabel}]:\n\n${schoolFeedback}`,
+        { reply_markup: { inline_keyboard: [[{ text: '🎤 Ответить ученику (голосом/текстом)', callback_data: `teacher_reply_st:${st.id}` }]] } }
+      ).catch(() => {});
+      return;
+    }
 
     if (isSchoolHw) {
       activeSchoolHwRequests.delete(String(chatId));
@@ -8969,8 +9055,8 @@ ${cardTasks ? `ЭТАЛОННЫЕ ЗАДАНИЯ/ОТВЕТЫ К НАШЕМУ У
           return;
         }
 
-        // 2) Auto-detected SCHOOL / OTHER English HW: check & help immediately, but keep tutor's lesson HW separate (NOT marked done!)
-        if (!visionFailed && /^\[SCHOOL_HW\]/i.test(ocrAnalysis.trim())) {
+        // 2) Auto-detected SCHOOL / OTHER English HW (or no tutor HW assigned yet): check & help immediately, NEVER mark tutor's lesson HW done!
+        if (!visionFailed && (/^\[SCHOOL_HW\]/i.test(ocrAnalysis.trim()) || !cleanHw || cleanHw.length < 25)) {
           const schoolFeedback = ocrAnalysis.replace(/^\[SCHOOL_HW\]\s*/i, '').trim();
           const studentSchoolMsg =
             `🎒 *Проверка школьного ДЗ для ${actor.name}!* ✨\n\n` +
@@ -9274,9 +9360,9 @@ ${routerAcademic ? `АКАДЕМИЧЕСКАЯ СПРАВКА ПО ГРАММА�
 
 Определи, что именно пишет ученик, и верни СТРОГО валидный JSON без лишнего текста:
 1) "intent": выбери ОДНО из трёх:
-   - "homework_submission" — если ученик прислал выполнение ДЗ (ответы по пунктам 1, 2, 3, 4, английские предложения, перевод, слова или голосовую практику Speaking, даже если ответ короткий вроде "1. his 2. her 3. their 4. our").
-   - "topic_question" — если ученик задаёт вопрос по теме урока, правилу английского, словам или не понимает, как делать задание (например: "а почему тут their?", "я не понял 2 задание", "как переводится слово?").
-   - "off_topic_or_chat" — если ученик пишет не по теме урока или организационное сообщение (например: "привет", "спасибо", "я опоздаю на 5 минут", "когда следующий урок?", "я сегодня не смогу", либо просто болтает/шутит).
+   - "homework_submission" — ТОЛЬКО если ученик реально прислал выполненные английские предложения/перевод/ответы по пунктам нашего ДЗ (например: "1. his 2. her 3. their" или английский текст/голосовую практику). НИКОГДА не выбирай "homework_submission", если ученик просто делится новостью, оценкой в школе («я тест на 8 написала», «получил 9 в школе», «сегодня была контрольная») или общается!
+   - "topic_question" — если ученик задаёт вопрос по теме урока, правилу английского, словам, школьной теме или не понимает, как делать задание.
+   - "off_topic_or_chat" — если ученик делится новостями/оценками в школе («я тест на 8 написала», «в школе по тесту», «получил 10»), пишет организационное сообщение («привет», «спасибо», «опоздаю», «когда урок?»), шутит или просто общается. В этом случае НЕ грузи ребёнка шаблонами про «частичный ответ и фото тетрадки» — отреагируй по-человечески, искренне порадуйся или поддержи!
 
 2) Поля JSON:
 {

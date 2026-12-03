@@ -670,14 +670,14 @@ const Gemini = {
     const disableTools = isExtendedSig ? !!arg6 : (typeof arg6 === 'boolean' ? arg6 : false);
     const apiUrl = Config.aiApiUrl || DEFAULT_API_URL;
     const configuredModel = Config.aiModel || DEFAULT_MODEL;
-    const deadModels = ['cohere/north-mini-code:free', 'dots-studio/dots-3-note-preview:free', 'google/gemma-4-31b-it:free', 'google/gemma-3-27b-it:free', 'qwen/qwen3-235b-a22b:free', 'gpt-4o'];
-    const primaryModel = deadModels.includes(configuredModel) ? 'baidu/ernie-5.5-flash-preview:free' : configuredModel;
+    const deadModels = ['cohere/north-mini-code:free', 'dots-studio/dots-3-note-preview:free', 'recursive/flint-v1.0:free', 'google/gemma-4-31b-it:free', 'google/gemma-3-27b-it:free', 'qwen/qwen3-235b-a22b:free', 'gpt-4o'];
+    const primaryModel = deadModels.includes(configuredModel) ? 'nvidia/nemotron-3-ultra-550b-a55b:free' : configuredModel;
     const FALLBACK_MODELS = Array.from(new Set([
       primaryModel,
-      'baidu/ernie-5.5-flash-preview:free',
       'nvidia/nemotron-3-ultra-550b-a55b:free',
-      'recursive/flint-v1.0:free',
-      'openrouter/free'
+      'nvidia/nemotron-3.5-super-vl:free',
+      'openrouter/free',
+      'baidu/ernie-5.5-flash-preview:free'
     ]));
     const model = FALLBACK_MODELS[Math.min(retryCount, FALLBACK_MODELS.length - 1)];
 
