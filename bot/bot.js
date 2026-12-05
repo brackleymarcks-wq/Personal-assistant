@@ -870,6 +870,20 @@ function serializeStudentDossierBot(doss) {
   return out;
 }
 
+function getStudentStreakReadOnly(st) {
+  if (!st) return { streak: 0, shields: 1, alreadyActiveToday: false };
+  const doss = parseStudentDossierBot(st);
+  const todayMinsk = getMinskDateString(0);
+  const curStreak = parseInt(doss.streak, 10) || 0;
+  let curShields = doss.shields !== undefined ? parseInt(doss.shields, 10) : 1;
+  if (Number.isNaN(curShields)) curShields = 1;
+  return {
+    streak: curStreak,
+    shields: curShields,
+    alreadyActiveToday: (doss.lastActiveDate || '') === todayMinsk
+  };
+}
+
 async function recordStudentDailyActivity(st, actor = null) {
   if (!st || !st.id) return { streak: 1, shields: 1, isNewDay: false, alreadyActiveToday: true };
   const doss = parseStudentDossierBot(st);
@@ -7125,7 +7139,9 @@ ${materialsText || `Слова: "${doss.vocab || 'mystery, puzzle, hero, power'}
           }
           const hwStatus = getHwCompletionSummary(st, lastLs, chatId, query.from);
           await persistHwProgressPercent(lastLs, hwStatus.pct, actor, st);
-          await incrementStudentStreakBot(st);
+          if (prog.cardsKnown >= 5) {
+            await incrementStudentStreakBot(st, actor);
+          }
           const totalXp = addStudentXp(st.id, lastLs?.id, query.from?.id, userName, 5);
           knownBanner = `✅ <i>Зачтено: «${knownCard.en}» (+5 XP)</i>\n\n`;
           await bot.answerCallbackQuery(query.id, { text: `🎉 Отлично, ${userName}! +5 XP (Готовность ДЗ: ${hwStatus.pct}%)!` });
@@ -7275,7 +7291,7 @@ ${materialsText || `Слова: "${doss.vocab || 'mystery, puzzle, hero, power'}
       if (!st) return bot.answerCallbackQuery(query.id, { text: 'Профиль не найден', show_alert: true });
 
       const actor = resolveStudentActor(st, chatId, query.from);
-      const streakInfo = await recordStudentDailyActivity(st, actor);
+      const streakInfo = getStudentStreakReadOnly(st);
 
       await bot.answerCallbackQuery(query.id, { text: `📚 Открываю словарик ${actor.name}...` });
       const bank = await getStudentVocabularyBank(st);
@@ -7326,15 +7342,15 @@ ${materialsText || `Слова: "${doss.vocab || 'mystery, puzzle, hero, power'}
       if (!st) return bot.answerCallbackQuery(query.id, { text: 'Профиль не найден', show_alert: true });
 
       const actor = resolveStudentActor(st, chatId, query.from);
-      const streakInfo = await recordStudentDailyActivity(st, actor);
+      const streakInfo = getStudentStreakReadOnly(st);
       const shields = typeof streakInfo.shields === 'number' ? streakInfo.shields : 1;
 
-      await bot.answerCallbackQuery(query.id, { text: `🔥 Стрик: ${streakInfo.streak} дн. | 🛡️ Щиты: ${shields}/3` });
+      await bot.answerCallbackQuery(query.id, { text: `🔥 Стрик: ${streakInfo.streak} | 🛡️ Щиты: ${shields}/3` });
 
       let text = `🔥 *УДАРНЫЙ РЕЖИМ (STREAK): ${actor.name.toUpperCase()}* 🔥\n\n`;
-      text += `🏆 Твоя серия активности: *${streakInfo.streak} дней подряд*!\n`;
+      text += `🏆 Твоя серия активности: *${streakInfo.streak} подряд*!\n`;
       text += `🛡️ *Щиты заморозки стрика:* *${shields} из 3* (${'🛡️'.repeat(shields)}${'⚪'.repeat(Math.max(0, 3 - shields))})\n`;
-      text += `⚡ Статус на сегодня: *${streakInfo.alreadyActiveToday ? '✅ Огонёк уже горит и защищён!' : '🔥 Огонёк активен!'}*\n\n`;
+      text += `⚡ Статус на сегодня: *${streakInfo.alreadyActiveToday ? '✅ Огонёк уже горит и защищён!' : '⏳ Чтобы зажечь огонёк сегодня, пройди практику (тест, 5+ карточек, ролевку или пришли фото ДЗ)!'}*\n\n`;
       text += `💡 *Как работают Стрик и Щит заморозки:*\n`;
       text += `• Занимайся и сдавай ДЗ к каждому уроку — между занятиями огонёк держится до *7 дней* (щиты не сгорают!).\n`;
       text += `• Если пропустишь больше недели — твой *🛡️ Щит заморозки* автоматически спасёт серию от сгорания!\n`;
@@ -8684,7 +8700,7 @@ bot.onText(/\/(words|dictionary|vocab|слова|словарик)/i, async (msg
   }
   const st = sFound.student;
   const actor = resolveStudentActor(st, chatId, msg.from);
-  const streakInfo = await recordStudentDailyActivity(st, actor);
+  const streakInfo = getStudentStreakReadOnly(st);
   const bank = await getStudentVocabularyBank(st);
 
   let text = `📚 *ПЕРСОНАЛЬНЫЙ СЛОВАРЬ: ${actor.name.toUpperCase()}*\n`;
@@ -8735,13 +8751,13 @@ bot.onText(/\/(streak|fire|стрик|огон|shield|щит|innovations|нов�
     const infoMsg = buildStudentInnovationsAndShieldMessage(st, actor);
     return sendCleanMessage(chatId, infoMsg, { reply_markup: buildStudentKeyboard(st, lastLs, chatId) });
   }
-  const streakInfo = await recordStudentDailyActivity(st, actor);
+  const streakInfo = getStudentStreakReadOnly(st);
   const shields = typeof streakInfo.shields === 'number' ? streakInfo.shields : 1;
 
   let text = `🔥 *УДАРНЫЙ РЕЖИМ (STREAK): ${actor.name.toUpperCase()}* 🔥\n\n`;
-  text += `🏆 Твоя серия активности: *${streakInfo.streak} дней подряд*!\n`;
+  text += `🏆 Твоя серия активности: *${streakInfo.streak} подряд*!\n`;
   text += `🛡️ *Щиты заморозки стрика:* *${shields} из 3* (${'🛡️'.repeat(shields)}${'⚪'.repeat(Math.max(0, 3 - shields))})\n`;
-  text += `⚡ Статус на сегодня: *${streakInfo.alreadyActiveToday ? '✅ Огонёк уже горит и защищён!' : '🔥 Огонёк активен!'}*\n\n`;
+  text += `⚡ Статус на сегодня: *${streakInfo.alreadyActiveToday ? '✅ Огонёк уже горит и защищён!' : '⏳ Чтобы зажечь огонёк сегодня, пройди практику (тест, 5+ карточек, ролевку или пришли фото ДЗ)!'}*\n\n`;
   text += `💡 *Как сохранить огонёк и заработать Щит:*\n`;
   text += `• Делай ДЗ и практикуйся в боте — между уроками огонёк держится до *7 дней*, щиты не сгорают!\n`;
   text += `• Если пропустишь больше недели — твой *🛡️ Щит заморозки* автоматически спасёт серию!\n`;
