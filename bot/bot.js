@@ -10191,29 +10191,41 @@ cron.schedule('0 19 * * *', () => {
   sendProactiveMessage('🛌 Уже 22:00. Пора замедляться. Отбой в 22:30–23:00, чтобы завтра легко встать в 7:00 и быть бодрым!');
 }, { timezone: 'UTC' });
 
-// Duolingo-style Streak Saver: 19:15 по Минску = 16:15 UTC
+// Streak Saver (под 7-дневное окно между уроками): 19:15 по Минску = 16:15 UTC
 cron.schedule('15 16 * * *', async () => {
-  console.log('⏰ Cron: проверка ударного режима учеников (Streak Saver)');
+  console.log('⏰ Cron: проверка ударного режима учеников (Streak Saver, 7-дневное окно)');
   try {
     const todayMinsk = getMinskDateString(0);
+    const tToday = Date.parse(todayMinsk + 'T00:00:00Z');
     const { data: students } = await db.from('students').select('*');
     for (const st of (students || [])) {
       const doss = parseStudentDossierBot(st);
       if (!doss.tgId) continue;
-      // Если ученик уже занимался сегодня — стрик в безопасности!
-      if (doss.lastActiveDate === todayMinsk) continue;
+      if (!doss.lastActiveDate || doss.lastActiveDate === todayMinsk) continue;
+
+      let daysSince = 0;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(doss.lastActiveDate)) {
+        const tLast = Date.parse(doss.lastActiveDate + 'T00:00:00Z');
+        if (!Number.isNaN(tLast) && !Number.isNaN(tToday)) {
+          daysSince = Math.max(0, Math.round((tToday - tLast) / 86400000));
+        }
+      }
+      // Между уроками серия держится 7 дней! Напоминаем ТОЛЬКО на 6-й или 7-й день, НИКОГДА через 1 день!
+      if (daysSince < 6 || daysSince > 7) continue;
 
       const targetIds = (doss.tgId || '').split(',').map(s => s.trim()).filter(Boolean);
       const curStreak = parseInt(doss.streak, 10) || 0;
+      const curShields = doss.shields !== undefined ? parseInt(doss.shields, 10) : 1;
+      if (curStreak < 2) continue;
 
-      const fireMsg = curStreak > 1
-        ? `🔥⚠️ *ТВОЙ ОГОНЁК РИСКУЕТ ПОГАСНУТЬ!* ⚠️🔥\n\nПривет, *${st.name}*! У тебя горит серия: *${curStreak} дней подряд*! 🚀\nЕсли не позаниматься сегодня, стрик сгорит в полночь!\n\n👇 Повтори 3 слова или открой словарик за 1 минуту, чтобы спасти свой огонёк:`
-        : `🔥 *Привет, ${st.name}!* Зажги свой огонёк ударного режима!\nУдели всего 1 минуту в день на английский, чтобы слова запоминались легко и навсегда. 🇬🇧\n\n👇 Потренируйся прямо сейчас:`;
+      const fireMsg =
+        `🔥 *Привет, ${st.name}!*\n` +
+        `Прошло уже ${daysSince} дн. с прошлой практики — твоя серия *🔥 ${curStreak} подряд* (щитов: *${curShields}/3 🛡️*) скоро потребует защиты!\n\n` +
+        `👇 Пройди 5 флеш-карточек, мини-тест или пришли фото ДЗ, чтобы продлить огонёк без траты щита:`;
 
       const kb = [
-        [{ text: '📚 Открыть мой словарик', callback_data: `student_vocab_bank:${st.id}` }],
-        [{ text: '🃏 Флеш-карточки со словами', callback_data: `student_flashcards:${st.id}:0` }],
-        [{ text: '🔤 5 слов урока', callback_data: `student_words:${st.id}` }]
+        [{ text: '🃏 Флеш-карточки (5+ слов)', callback_data: `student_flashcards:${st.id}:0` }],
+        [{ text: '📝 Тестик по уроку', callback_data: `student_poll_quiz:${st.id}` }]
       ];
 
       for (const tid of targetIds) {
