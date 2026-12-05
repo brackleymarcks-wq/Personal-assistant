@@ -4787,7 +4787,8 @@ async function executeFunctionCall(name, args) {
                   { role: 'user', content: args.prompt }
                 ],
                 max_tokens: 3000
-              })
+              }),
+              signal: AbortSignal.timeout(30000)
             });
             const json = await response.json();
             const content = json.choices?.[0]?.message?.content;
@@ -7325,7 +7326,7 @@ ${materialsText || `Слова: "${doss.vocab || 'mystery, puzzle, hero, power'}
 
       await sendCleanMessage(chatId, text, { reply_markup: { inline_keyboard: kb } });
     } catch (e) {
-      bot.answerCallbackQuery(query.id, { text: 'Ошибка: ' + e.message, show_alert: true });
+      bot.answerCallbackQuery(query.id, { text: 'Ошибка: ' + e.message, show_alert: true }).catch(() => {});
     }
   } else if (data && (data.startsWith('student_streak_info:') || data === 'student_streak_info')) {
     const studentId = data.includes(':') ? data.split(':')[1] : null;
@@ -7365,7 +7366,7 @@ ${materialsText || `Слова: "${doss.vocab || 'mystery, puzzle, hero, power'}
 
       await sendCleanMessage(chatId, text, { reply_markup: { inline_keyboard: kb } });
     } catch (e) {
-      bot.answerCallbackQuery(query.id, { text: 'Ошибка: ' + e.message, show_alert: true });
+      bot.answerCallbackQuery(query.id, { text: 'Ошибка: ' + e.message, show_alert: true }).catch(() => {});
     }
   } else if (data && (data.startsWith('student_innovations:') || data === 'student_innovations')) {
     const studentId = data.includes(':') ? data.split(':')[1] : null;
@@ -10074,13 +10075,14 @@ async function sendTaskPulseReminder(headerTitle = '⏰ *Пульс задач: 
       reply_markup: { inline_keyboard: inlineKeyboard }
     };
 
+    const plainFallback = text.replace(/\*\*/g, '').replace(/[*_]/g, '');
     if (editMessageId) {
       await bot.editMessageText(text, { chat_id: destChat, message_id: editMessageId, ...opts }).catch(async () => {
-        await bot.editMessageText(text, { chat_id: destChat, message_id: editMessageId, reply_markup: { inline_keyboard: inlineKeyboard } }).catch(() => {});
+        await bot.editMessageText(plainFallback, { chat_id: destChat, message_id: editMessageId, reply_markup: { inline_keyboard: inlineKeyboard } }).catch(() => {});
       });
     } else {
       await bot.sendMessage(destChat, text, opts).catch(async () => {
-        await bot.sendMessage(destChat, text, { reply_markup: { inline_keyboard: inlineKeyboard } }).catch(() => {});
+        await bot.sendMessage(destChat, plainFallback, { reply_markup: { inline_keyboard: inlineKeyboard } }).catch(() => {});
       });
     }
   } catch (err) {
