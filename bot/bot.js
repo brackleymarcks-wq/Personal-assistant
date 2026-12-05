@@ -974,7 +974,10 @@ async function getStudentVocabularyBank(st) {
       .limit(6);
 
     for (const ls of (recentLs || [])) {
-      const hw = ls.homework || '';
+      // Вырезаем тяжёлые base64-блоки (картинки/PDF), чтобы regex не тормозил на 250+ КБ данных
+      const hw = (ls.homework || '')
+        .replace(/\[(КАРТОЧКИ_ДЗ|ПРЕЗЕНТАЦИЯ_ФАЙЛ)\]:[\s\S]*?\[\/\1\]/gi, '')
+        .replace(/data:[a-z0-9/+.-]+;base64,[A-Za-z0-9+/=]+/gi, '');
       // 1. Нумерованные списки слов: 1. word [ipa] — перевод
       const matches = hw.matchAll(/^\s*\d+\.\s+([A-Za-z\s-]+)(?:\[(.*?)\])?\s*(?:—|-|:)\s*([^\n\r(]+)/gm);
       for (const m of matches) {
@@ -985,8 +988,8 @@ async function getStudentVocabularyBank(st) {
           wordsSet.set(w.toLowerCase(), { word: w, ipa, translation: tr, source: ls.topic || 'Урок' });
         }
       }
-      // 2. Слайды презентации: word /ipa/ перевод
-      const ipaMatches = hw.matchAll(/\b([a-zA-Z][a-zA-Z'-]*(?:\s+[a-zA-Z][a-zA-Z'-]*)?)\s+\/([^\/\n]{1,28})\/\s+([а-яА-ЯёЁ][а-яА-ЯёЁ\s,;\-—–()]{1,40}?)(?=\s+[a-zA-Z]{2,}(?:\s+[a-zA-Z]+)?\s+\/|\s+(?:Примеры|Угадай|Полезно|Не путай|Важно|Слова|Слайд|Этап|ВЫРАЖЕНИЕ|СЛОВО)|·|\n|$)/g);
+      // 2. Слайды презентации: word /ipa/ перевод (поддержка • и ·)
+      const ipaMatches = hw.matchAll(/\b([a-zA-Z][a-zA-Z'-]*(?:\s+[a-zA-Z][a-zA-Z'-]*)?)\s+[\[\/]([^\]\/\n]{1,28})[\]\/]\s*(?:[—–-]\s*)?([а-яА-ЯёЁ][а-яА-ЯёЁ\s,;\-—–()]{1,40}?)(?=\s*[•·|.]|\s+[a-zA-Z]{2,}(?:\s+[a-zA-Z]+)?\s+[\[\/]|\s+(?:Примеры|Угадай|Полезно|Не путай|Важно|Слова|Слайд|Этап|ВЫРАЖЕНИЕ|СЛОВО)|\n|$)/g);
       for (const im of ipaMatches) {
         const w = im[1].trim();
         const ipa = im[2].trim();
@@ -6552,8 +6555,24 @@ ${pickedWordsInstruction}
 ...
 В конце добавь вопрос: "Какое слово тебе понравилось больше всего? Напиши мне в ответ предложение с ним!"`;
 
-      const genRes = await executeFunctionCall('generate_lesson_plan', { prompt: wordsPrompt });
-      const rawText = genRes.generated_plan || '1. Explore [ɪkˈsplɔː] — Исследовать\n2. Challenge [ˈtʃælɪndʒ] — Вызов';
+      let rawText = '';
+      try {
+        const genRes = await executeFunctionCall('generate_lesson_plan', { prompt: wordsPrompt });
+        if (genRes?.generated_plan && !/Не удалось получить ответ/i.test(genRes.generated_plan)) {
+          rawText = genRes.generated_plan;
+        }
+      } catch (wErr) {
+        console.warn('student_words AI fallback:', wErr.message);
+      }
+      if (!rawText) {
+        if (picked5.length > 0) {
+          rawText = `🔤 5 слов урока (${actor.name}) — Порция ${prog.wordsBatch}:\n` +
+            picked5.map((w, idx) => `${idx + 1}. ${w.en}${w.ru ? ' — ' + w.ru : ''}`).join('\n') +
+            `\n\nКакое слово тебе понравилось больше всего? Напиши мне в ответ предложение с ним!`;
+        } else {
+          rawText = '1. Explore [ɪkˈsplɔː] — Исследовать\n2. Challenge [ˈtʃælɪndʒ] — Вызов';
+        }
+      }
 
       // Parse and track seen words
       const extractedWords = [];
@@ -9607,7 +9626,7 @@ ${routerAcademic ? `АКАДЕМИЧЕСКАЯ СПРАВКА ПО ГРАММА�
       });
     }
     // --- БЫСТРЫЙ ПЕРЕХВАТ ЗАПРОСОВ ИГОРЯ ОБ УСПЕХАХ, ДЗ, БРИФЕ УРОКОВ, ГОЛОСОВОМ ДЕБРИФИНГЕ И НОВОВВЕДЕНИЯХ ---
-    const progressQueryRegex = /(?:как\s+(?:там\s+)?(?:успехи|дела|дз|домашка|прогресс)|отч[её]т\s+по|статистика\s+по|сводка\s+по|сколько\s+(?:прош[её]л|сделал|уроков)|кто\s+сделал\s+дз|успеваемость)/i;
+    const progressQueryRegex = /(?:как\s+(?:там\s+)?(?:успехи|дела|дз|домашка|прогресс)|отч[её]т\s+по|статистика\s+по|сводка\s+по|сколько\s+(?:прош[её]л|сделал|уроков)|кто\s+сделал\s+дз|(?:сделал|сдал|выполнил)[аи]?\s+(?:ли\s+)?(?:дз|домашк)|успеваемость)/i;
     const nudgeQueryRegex = /^(?:напомни|пни|напиши)\s+(?:про\s+дз|детям\s+про\s+дз|ученикам\s+про\s+дз|насч[её]т\s+дз)/i;
     const innovationsBroadcastRegex = /(?:расскажи|отправь|напиши|разошли|скинь|объясни)\s+(?:вс[её]м\s+)?(?:детям|ученикам|родителям|ребятам|[а-яё\s]+)?\s*(?:про\s+|о\s+)?(?:нововведен|обновлен|щит|правил[ао]\s+бота|новые\s+правила|принцип\s+дз)/i;
     const morningTutorBriefRegex = /(?:план\s+уроков|бриф\s+уроков|какие\s+(?:сегодня\s+)?уроки|кто\s+сегодня\s+занимается|уроки\s+на\s+сегодня)/i;
