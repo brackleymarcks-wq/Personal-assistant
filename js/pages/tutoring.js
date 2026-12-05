@@ -2321,7 +2321,16 @@ const TutoringPage = {
     ];
 
     if (shortErrors) {
-      lines.push(`🎯 *Над чем продолжаем работать:* ${shortErrors.slice(0, 180)}${shortErrors.length > 180 ? '...' : ''}`);
+      // Убираем сырые технические логи ТГ-бота («| ТГ (...): Ошибка в тесте: ...»), чтобы родитель видел только аккуратную педагогическую сводку
+      const cleanParentErrors = shortErrors
+        .split(/\s*\|\s*/)
+        .map(s => s.trim())
+        .filter(s => s && !/^ТГ(?:\s*\([^)]+\))?:/i.test(s))
+        .join('; ')
+        .trim();
+      if (cleanParentErrors) {
+        lines.push(`🎯 *Над чем продолжаем работать:* ${cleanParentErrors.slice(0, 180)}${cleanParentErrors.length > 180 ? '...' : ''}`);
+      }
     }
 
     if (hwClean && hwClean.trim()) {
@@ -2330,7 +2339,7 @@ const TutoringPage = {
     }
 
     if ((d.streak || 0) > 0) {
-      lines.push(`🔥 *Серия выполненных ДЗ:* ${d.streak} подряд!`);
+      lines.push(`🔥 *Серия активности в тренажёре:* ${d.streak} подряд!`);
     }
 
     lines.push('', 'Спасибо за поддержку! 🌟');
@@ -4299,21 +4308,25 @@ const TutoringPage = {
       fileTopic = '';
     }
 
-    // 4. Распознаём ключевые грамматические темы по сути контента
-    const grammarPoints = [];
+    // 4. Распознаём ключевые грамматические темы по сути контента и сортируем по ДОМИНИРУЮЩЕЙ частоте упоминаний
+    // (чтобы 2 упоминания старой темы в разминке не перебивали 30+ упоминаний главной темы урока!)
+    const scoredGrammar = [];
+    const countRe = (re) => (lower.match(re) || []).length;
+    const ppcScore = countRe(/present perfect continuous|\bppc\b|\b(?:have|has)\s+been\s+[a-z]{2,}ing\b/g);
+    const ppScore = Math.max(0, countRe(/present perfect/g) - countRe(/present perfect continuous/g));
+    const pcScore = countRe(/past continuous/g) + (lower.includes('was') && lower.includes('were') && lower.includes('v-ing') ? 2 : 0);
+    const pSimpleScore = countRe(/present simple/g);
+
     if (
-      lower.includes('present perfect continuous') ||
+      ppcScore > 0 ||
       /present perfect\s+(?:simple\s+)?(?:and|vs\.?|\/)\s+continuous/i.test(lower) ||
-      /\bppc\b/i.test(lower) ||
-      /\b(?:have|has)\s+been\s+[a-z]{2,}ing\b/i.test(lower) ||
       ((lower.includes('have been') || lower.includes('has been')) && (lower.includes('v-ing') || lower.includes('-ing')))
     ) {
-      if (lower.includes('процесс или результат') || lower.includes('present perfect simple') || lower.includes('has chosen') || lower.includes('result') || lower.includes('present perfect')) {
-        grammarPoints.push('Present Perfect Continuous vs Present Perfect (процесс и результат)');
-      } else {
-        grammarPoints.push('Present Perfect Continuous (длительность: have/has been + V-ing)');
-      }
-    } else if (lower.includes('present perfect')) {
+      const label = (lower.includes('процесс или результат') || lower.includes('present perfect simple') || lower.includes('has chosen') || lower.includes('result') || lower.includes('present perfect'))
+        ? 'Present Perfect Continuous vs Present Perfect (процесс и результат)'
+        : 'Present Perfect Continuous (длительность: have/has been + V-ing)';
+      scoredGrammar.push({ label, score: Math.max(ppcScore, 2) });
+    } else if (ppScore > 0) {
       const markers = [];
       if (lower.includes('past simple') || (lower.includes('last summer') && lower.includes('have visited'))) markers.push('vs Past Simple');
       if (lower.includes('already') && lower.includes('yet')) markers.push('already/just/yet');
@@ -4321,25 +4334,26 @@ const TutoringPage = {
       if (lower.includes('for') && lower.includes('since') && (lower.includes('период') || lower.includes('начальная точка') || lower.includes('for two years') || lower.includes('for, since'))) markers.push('for/since');
       if (lower.includes('been') && lower.includes('gone') && (lower.includes('вернулся') || lower.includes('been to') || lower.includes('gone to'))) markers.push('been/gone');
       const markerSuffix = markers.length > 0 ? `: ${markers.join(', ')}` : ' (результат и опыт)';
-      grammarPoints.push(`Present Perfect${markerSuffix}`);
+      scoredGrammar.push({ label: `Present Perfect${markerSuffix}`, score: ppScore });
     }
 
-    if (lower.includes('past continuous') || (lower.includes('was') && lower.includes('were') && lower.includes('v-ing'))) {
-      if (lower.includes('past simple')) {
-        grammarPoints.push('Past Continuous vs Past Simple');
-      } else {
-        grammarPoints.push('Past Continuous (длительное действие в прошлом)');
-      }
+    if (pcScore > 0) {
+      const label = lower.includes('past simple')
+        ? 'Past Continuous vs Past Simple'
+        : 'Past Continuous (длительное действие в прошлом)';
+      scoredGrammar.push({ label, score: pcScore });
     }
 
     // Present Simple (I / you / we / they / he / she / it) — домашние дела, распорядок дня
-    if (lower.includes('present simple') || (lower.includes("don't") && lower.includes('do you') && (lower.includes('every day') || lower.includes('usually') || lower.includes('bed') || lower.includes('teeth')))) {
-      if (lower.includes('housework') || lower.includes('home jobs') || lower.includes('дела по дому') || lower.includes('tidy') || cleanFile.toLowerCase().includes('about my day')) {
-        grammarPoints.push('Present Simple (I/you/we/they) — Дела по дому');
-      } else {
-        grammarPoints.push('Present Simple (I / you / we / they)');
-      }
+    if (pSimpleScore > 0 || (lower.includes("don't") && lower.includes('do you') && (lower.includes('every day') || lower.includes('usually') || lower.includes('bed') || lower.includes('teeth')))) {
+      const label = (lower.includes('housework') || lower.includes('home jobs') || lower.includes('дела по дому') || lower.includes('tidy') || cleanFile.toLowerCase().includes('about my day'))
+        ? 'Present Simple (I/you/we/they) — Дела по дому'
+        : 'Present Simple (I / you / we / they)';
+      scoredGrammar.push({ label, score: Math.max(pSimpleScore, 1) });
     }
+
+    scoredGrammar.sort((a, b) => b.score - a.score);
+    const grammarPoints = scoredGrammar.map(g => g.label);
 
     // Притяжательные местоимения — только если это реальная основная грамматическая тема урока
     if ((lower.includes('притяжательн') && (lower.includes('местоимен') || lower.includes('падеж') || lower.includes('чей') || lower.includes('чья'))) || 
