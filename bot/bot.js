@@ -3484,25 +3484,31 @@ async function processLessonQueues() {
       }
     }
 
-    // 3. Отправка ДЗ ученику (СТРОГО только для проведённых уроков и с реальным текстом ДЗ!)
+    // 3. Отправка ДЗ ученику (если учитель явно нажал «Отправить ДЗ в ТГ» и есть текст ДЗ — отправляем всегда; если урок уже прошёл, авто-ставим «Проведен»)
     const { data: queuedHwLessons } = await db.from('lessons').select('*, students(*)').ilike('homework', '%[ОТПРАВИТЬ_В_ТГ]%');
     if (queuedHwLessons && queuedHwLessons.length > 0) {
       for (const qls of queuedHwLessons) {
         const cleanedHw = (qls.homework || '').replace(/\[ОТПРАВИТЬ_В_ТГ\]/g, '').trim();
-        await db.from('lessons').update({ homework: cleanedHw }).eq('id', qls.id);
-        if (qls.status !== 'Проведен') {
-          console.log(`[Queue] Skipped [ОТПРАВИТЬ_В_ТГ] for lesson ${qls.id} because status is "${qls.status}" (not Проведен).`);
-          continue;
+        const updates = { homework: cleanedHw };
+        if (qls.status !== 'Проведен' && qls.date && new Date(qls.date) <= new Date()) {
+          updates.status = 'Проведен';
+          qls.status = 'Проведен';
         }
+        await db.from('lessons').update(updates).eq('id', qls.id);
         const pureHwText = cleanHomeworkTextBot(cleanedHw);
         if (!pureHwText || pureHwText.length < 15) {
           console.log(`[Queue] Skipped [ОТПРАВИТЬ_В_ТГ] for lesson ${qls.id} because pure HW text is empty.`);
+          if (adminId) {
+            await bot.sendMessage(adminId, `⚠️ Не отправил ДЗ (${qls.students?.name || 'ученик'}): поле текста ДЗ пустое!`, { parse_mode: 'Markdown' }).catch(() => {});
+          }
           continue;
         }
         if (qls.students) {
           const sendRes = await sendHomeworkToStudentBot(qls.students, { ...qls, homework: cleanedHw }, false);
           if (sendRes.sent && adminId) {
             await bot.sendMessage(adminId, `📨 *С веб-сайта:* ДЗ успешно отправлено в Telegram ученику *${qls.students.name}*!`, { parse_mode: 'Markdown' }).catch(() => {});
+          } else if (!sendRes.sent && adminId) {
+            await bot.sendMessage(adminId, `⚠️ Не удалось отправить ДЗ ученику *${qls.students.name}* (${sendRes.reason || 'проверь TG_ID'}).`, { parse_mode: 'Markdown' }).catch(() => {});
           }
         }
       }
