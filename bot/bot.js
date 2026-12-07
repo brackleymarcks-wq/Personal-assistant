@@ -5442,7 +5442,8 @@ async function callAPI(systemInstruction, messages, retryCount = 0, isVision = f
       tools: disableTools ? undefined : (customTools || TOOLS),
       tool_choice: disableTools ? undefined : 'auto',
       temperature: 0.1,
-      max_tokens: 2048
+      max_tokens: 4096,
+      ...(isOpenRouter && !isVision ? { reasoning: { effort: 'low' } } : {})
     })
   });
 
@@ -5524,7 +5525,16 @@ async function callAPI(systemInstruction, messages, retryCount = 0, isVision = f
     throw new Error(errMsg);
   }
 
-  return res.json();
+  const jsonData = await res.json();
+  const msgObj = jsonData?.choices?.[0]?.message;
+  const hasContent = msgObj?.content && String(msgObj.content).trim().length > 0;
+  const hasToolCalls = Array.isArray(msgObj?.tool_calls) && msgObj.tool_calls.length > 0;
+  if (!hasContent && !hasToolCalls && isOpenRouter && !isVision && retryCount < FALLBACK_MODELS.length - 1) {
+    const nextFallback = FALLBACK_MODELS[retryCount + 1] || 'openrouter/free';
+    console.warn(`Empty 200 OK from ${modelToUse} (reasoning exhausted). Switching to ${nextFallback}...`);
+    return callAPI(systemInstruction, messages, retryCount + 1, isVision, nextFallback, disableTools, customTools);
+  }
+  return jsonData;
 }
 
 // ============================================
@@ -9773,8 +9783,10 @@ ${routerAcademic ? `АКАДЕМИЧЕСКАЯ СПРАВКА ПО ГРАММА�
     // Получаем ответ от ИИ
     const reply = await askAI(textToProcess);
 
-    // Сохраняем ответ ассистента
-    await saveMessage('assistant', reply);
+    // Сохраняем ответ ассистента (кроме технических заглушек, чтобы не засорять историю)
+    if (reply && !/Не удалось получить ответ/i.test(reply)) {
+      await saveMessage('assistant', reply);
+    }
 
     // Отправляем (разбиваем длинные сообщения)
     if (reply.length > 4000) {
