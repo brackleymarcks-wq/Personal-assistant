@@ -2300,37 +2300,40 @@ const TutoringPage = {
     const debMatch = (ls?.homework || '').match(/\[ДЕБРИФИНГ\]:([\s\S]*?)\[\/ДЕБРИФИНГ\]/);
     const debText = debMatch ? debMatch[1].replace(/\s+/g, ' ').trim() : '';
 
-    const rawErrors = (d.errors || '')
+    const errItems = (d.errors || '')
       .replace(/\[[^\]]+\]/g, ' ')
       .replace(/\s+/g, ' ')
-      .trim();
-    const shortErrors = rawErrors
-      ? rawErrors.split(/[;.\n]/).map(s => s.trim()).filter(Boolean).slice(0, 2).join('; ')
-      : '';
+      .split(/\s*\|\s*/)
+      .map(s => s.trim())
+      .filter(Boolean);
+    // Берём ТОЛЬКО последние 1–2 самые свежие ошибки с конца (а не старьё месячной давности из начала!)
+    const freshFormattedErrors = errItems.slice(-2).map(it => {
+      const m = it.match(/выбрал\(а\)\s*"([^"]+)"\s*вместо\s*"([^"]+)"/i);
+      if (m) return `употребление «${m[2]}» (вместо «${m[1]}»)`;
+      if (/^ТГ(?:\s*\([^)]+\))?:\s*Фото ДЗ:/i.test(it)) return '';
+      return it.replace(/^ТГ(?:\s*\([^)]+\))?:\s*/i, '').replace(/^Ошибка в тесте:\s*/i, '').trim().slice(0, 100);
+    }).filter(Boolean).join('; ');
 
     const goodLine = debText
       ? debText.slice(0, 220) + (debText.length > 220 ? '...' : '')
       : `Активно поработали по теме «${cleanTopic}», потренировали ключевую лексику и разговорные конструкции.`;
 
+    const dayIntro = (!dateStr || dateStr === 'сегодня')
+      ? `Сегодня провели занятие по английскому с *${stNameWith}*.`
+      : `Сегодня (${dateStr}) провели занятие по английскому с *${stNameWith}*.`;
+
     const lines = [
       greeting,
-      `Сегодня (${dateStr}) провели занятие по английскому с *${stNameWith}*.`,
+      dayIntro,
       '',
       `📚 *Тема урока:* ${cleanTopic}`,
       `✅ *Что получилось хорошо:* ${goodLine}`
     ];
 
-    if (shortErrors) {
-      // Убираем сырые технические логи ТГ-бота («| ТГ (...): Ошибка в тесте: ...»), чтобы родитель видел только аккуратную педагогическую сводку
-      const cleanParentErrors = shortErrors
-        .split(/\s*\|\s*/)
-        .map(s => s.trim())
-        .filter(s => s && !/^ТГ(?:\s*\([^)]+\))?:/i.test(s))
-        .join('; ')
-        .trim();
-      if (cleanParentErrors) {
-        lines.push(`🎯 *Над чем продолжаем работать:* ${cleanParentErrors.slice(0, 180)}${cleanParentErrors.length > 180 ? '...' : ''}`);
-      }
+    if (freshFormattedErrors) {
+      lines.push(`🎯 *Над чем продолжаем работать:* ${freshFormattedErrors}`);
+    } else {
+      lines.push(`🎯 *Закрепление:* прошлые сложные моменты успешно отработаны, закрепляем новую тему на практике.`);
     }
 
     if (hwClean && hwClean.trim()) {

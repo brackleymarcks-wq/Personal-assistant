@@ -1069,13 +1069,64 @@ async function saveHwWarmupErrorsToDossier(st, warmupText, actorName = '', conci
     const existingErrs = (doss.errors || '').split(/\s*\|\s*|\s*;\s*/).map(s => s.trim()).filter(Boolean);
     if (!existingErrs.some(e => e.toLowerCase().includes(shortErr.slice(0, 28).toLowerCase()))) {
       existingErrs.push(taggedShort);
-      doss.errors = existingErrs.slice(-10).join(' | ');
+      doss.errors = existingErrs.slice(-5).join(' | ');
     }
   }
 
   const newSched = serializeStudentDossierBot(doss);
   await db.from('students').update({ schedule: newSched }).eq('id', st.id);
   st.schedule = newSched;
+}
+
+// Авто-закрытие (списание) отработанных старых ошибок по кривой Эббингауза, когда ученик успешно справляется с тестом/реваншем/фото ДЗ!
+async function graduateOldStudentErrorBot(st, masteredHint = '') {
+  if (!st || !st.id) return false;
+  const doss = parseStudentDossierBot(st);
+  const items = (doss.errors || '').split(/\s*\|\s*/).map(s => s.trim()).filter(Boolean);
+  if (items.length === 0) return false;
+
+  const hintWords = String(masteredHint || '')
+    .toLowerCase()
+    .match(/[a-z]{3,}/g) || [];
+  let removedIdx = -1;
+  if (hintWords.length > 0) {
+    removedIdx = items.findIndex(it => {
+      const low = it.toLowerCase();
+      return hintWords.some(hw => hw.length >= 4 && low.includes(hw));
+    });
+  }
+  // Если конкретного совпадения нет — списываем самую старую ошибку из начала списка (она уже отработана временем и практикой!)
+  if (removedIdx === -1) removedIdx = 0;
+  items.splice(removedIdx, 1);
+  doss.errors = items.slice(-5).join(' | ');
+
+  // Также подрезаем самую старую запись из [РАЗМИНКА_ПО_ОШИБКАМ_ДЗ]
+  const rawNotes = doss.notes || '';
+  const warmupMatch = rawNotes.match(/\[РАЗМИНКА_ПО_ОШИБКАМ_ДЗ\]:\s*([\s\S]*)$/i);
+  if (warmupMatch) {
+    const baseNotes = rawNotes.replace(/\[РАЗМИНКА_ПО_ОШИБКАМ_ДЗ\]:[\s\S]*$/i, '').trim();
+    const lines = warmupMatch[1].split('\n').map(l => l.trim()).filter(Boolean);
+    if (lines.length > 0) lines.pop();
+    doss.notes = (baseNotes ? baseNotes + '\n' : '') + (lines.length > 0 ? `[РАЗМИНКА_ПО_ОШИБКАМ_ДЗ]:\n${lines.join('\n')}` : '');
+  }
+
+  const newSched = serializeStudentDossierBot(doss);
+  await db.from('students').update({ schedule: newSched }).eq('id', st.id);
+  st.schedule = newSched;
+  return true;
+}
+
+function formatFreshErrorsForParentBot(rawErrorsStr) {
+  const items = String(rawErrorsStr || '').split(/\s*\|\s*/).map(s => s.trim()).filter(Boolean);
+  if (items.length === 0) return '';
+  // Берём ТОЛЬКО последние 2 самые свежие записи с конца (а не древние ошибки месячной давности из начала!)
+  const fresh = items.slice(-2).map(it => {
+    const m = it.match(/выбрал\(а\)\s*"([^"]+)"\s*вместо\s*"([^"]+)"/i);
+    if (m) return `употребление «${m[2]}» (вместо «${m[1]}»)`;
+    const cleaned = it.replace(/^ТГ(?:\s*\([^)]+\))?:\s*/i, '').replace(/^Фото ДЗ:\s*/i, '').replace(/^Ошибка в тесте:\s*/i, '').trim();
+    return cleaned.slice(0, 95);
+  }).filter(Boolean);
+  return fresh.join('; ');
 }
 
 function extractHwWarmupErrorsFromDossier(doss) {
@@ -1278,8 +1329,13 @@ async function sendParentLessonReportBot(st, lesson) {
     aiReport = cleanHomeworkTextBot(customRepMatch[1].trim());
   }
 
+  const freshParentErrors = formatFreshErrorsForParentBot(doss.errors);
+  const dayIntro = (!dateStr || dateStr === 'сегодня')
+    ? `Сегодня провели занятие по английскому с *${stNameWith}*.`
+    : `Сегодня (${dateStr}) провели занятие по английскому с *${stNameWith}*.`;
+
   if (!aiReport) {
-    const prompt = `Ты — вежливый преподаватель английского языка Игорь. Составь КОРОТКИЙ (до 700 символов) структурированный отчёт для родителя ученика ${st.name} (${st.grade || ''}) по итогам проведённого урока (${dateStr}).\nОбращение строго: "${greeting}" (НИКОГДА не обращайся к родителю по имени ребёнка!).\nТема урока: "${lesson?.topic || 'Практика английского по программе'}".\nАктивный словарь: "${cleanVocab || 'по теме урока'}".\nЗоны роста: "${doss.errors || 'грамматика и говорение'}".\nДомашнее задание (краткий контекст, НЕ копируй его целиком и НЕ пиши "Привет, ${st.name}"): "${rawHw ? rawHw.slice(0, 350) : 'повторить лексику урока'}".\nУдарный режим (Streak): ${doss.streak || 0} ДЗ подряд.\nСтруктура: 1) ${greeting} + сегодня (${dateStr}) провели занятие с ${stNameWith}. 2) 📚 Тема урока. 3) ✅ Что получилось хорошо. 4) 🎯 Над чем продолжаем работать. 5) 📌 Кратко про ДЗ (1-2 строки, 10-15 минут, без детского текста). 6) Спасибо за поддержку! 🌟`;
+    const prompt = `Ты — вежливый преподаватель английского языка Игорь. Составь КОРОТКИЙ (до 700 символов) структурированный отчёт для родителя ученика ${st.name} (${st.grade || ''}) по итогам проведённого урока (${dateStr}).\nОбращение строго: "${greeting}" (НИКОГДА не обращайся к родителю по имени ребёнка!).\nТема урока: "${lesson?.topic || 'Практика английского по программе'}".\nАктивный словарь: "${cleanVocab || 'по теме урока'}".\nСвежие зоны роста (только актуальное; если пусто — напиши, что прошлые ошибки успешно закрыты и закрепляем тему урока): "${freshParentErrors || 'прошлые ошибки отработаны, закрепляем новую тему урока'}".\nДомашнее задание (краткий контекст, НЕ копируй его целиком и НЕ пиши "Привет, ${st.name}"): "${rawHw ? rawHw.slice(0, 350) : 'повторить лексику урока'}".\nСерия активности в тренажёре: ${doss.streak || 0}.\nСтруктура: 1) ${greeting} + ${dayIntro.replace(/\*/g, '')} 2) 📚 Тема урока. 3) ✅ Что получилось хорошо. 4) 🎯 Над чем работаем / закрепление. 5) 📌 Кратко про ДЗ (1-2 строки, 10-15 минут, без детского текста). 6) Спасибо за поддержку! 🌟`;
     try {
       const planRes = await executeFunctionCall('generate_lesson_plan', { prompt });
       aiReport = planRes.generated_plan || '';
@@ -1287,16 +1343,17 @@ async function sendParentLessonReportBot(st, lesson) {
   }
 
   if (!aiReport) {
-    const shortErrors = (doss.errors || '').replace(/\[[^\]]+\]/g, ' ').replace(/\s+/g, ' ').trim();
     const lines = [
       greeting,
-      `Сегодня (${dateStr}) провели занятие по английскому с *${stNameWith}*.`,
+      dayIntro,
       '',
       `📚 *Тема урока:* ${lesson?.topic || 'Практика и разбор правил'}`,
       `✅ *Что получилось хорошо:* активно поработали по теме урока, потренировали ключевую лексику и разговорную практику.`
     ];
-    if (shortErrors) {
-      lines.push(`🎯 *Над чем продолжаем работать:* ${shortErrors.slice(0, 160)}${shortErrors.length > 160 ? '...' : ''}`);
+    if (freshParentErrors) {
+      lines.push(`🎯 *Над чем продолжаем работать:* ${freshParentErrors}`);
+    } else {
+      lines.push(`🎯 *Закрепление:* прошлые сложные моменты успешно отработаны, закрепляем новую тему на практике.`);
     }
     if (rawHw) {
       lines.push(`📌 *Домашнее задание:* короткая практика на 10–15 минут (повторение ключевых слов в боте и письменное задание в тетради).`);
@@ -4704,19 +4761,39 @@ async function executeFunctionCall(name, args) {
         const result = [];
         for (const st of (sts || [])) {
           const dossier = parseStudentDossierBot(st);
-          const { data: recentLessons } = await db.from('lessons').select('*').eq('student_id', st.id).order('date', { ascending: false });
+          // Грузим только последние 10 уроков и вырезаем мегабайтные base64-блоки из homework, чтобы ИИ никогда не упирался в лимит токенов даже при 1000+ уроках!
+          const { data: recentLessons } = await db.from('lessons')
+            .select('id, date, topic, status, paid, homework')
+            .eq('student_id', st.id)
+            .order('date', { ascending: false })
+            .limit(10);
           const analytics = await buildStudentAnalyticsAndProgressReport(st, { forParent: false });
+          const lightLessons = (recentLessons || []).map(l => ({
+            date: l.date,
+            topic: l.topic,
+            status: l.status,
+            paid: l.paid,
+            clean_homework: cleanHomeworkTextBot(l.homework || '').slice(0, 300)
+          }));
           result.push({
             name: st.name,
             grade: st.grade,
             price: st.price,
-            dossier,
+            dossier: {
+              schedule: dossier.schedule,
+              unit: dossier.unit,
+              interests: dossier.interests,
+              errors: (dossier.errors || '').slice(-500),
+              streak: dossier.streak,
+              shields: dossier.shields
+            },
             stats: analytics.stats,
             full_analytics_report: analytics.text,
-            all_lessons: recentLessons || []
+            recent_lessons: lightLessons
           });
         }
-        return { success: true, students: result };
+        const fallbackSummary = result.map(r => r.full_analytics_report).filter(Boolean).join('\n\n') || 'Ученики не найдены.';
+        return { success: true, students: result, message: fallbackSummary };
       }
       case 'import_perplexity_lesson': {
         const res = await executeFunctionCall('add_lesson', {
@@ -5421,9 +5498,11 @@ async function askAI(userMessage, context = '', imageUrl = null, disableTools = 
         try {
           const parsed = JSON.parse(messages[messages.length - 1].content);
           if (parsed.message) return parsed.message;
-          if (parsed.success) return 'Готово!';
+          if (Array.isArray(parsed.tasks)) return parsed.tasks.length ? `📋 Задачи (${parsed.tasks.length}):\n` + parsed.tasks.slice(0, 15).map(t => `• ${t.title}${t.deadline ? ' (до ' + t.deadline + ')' : ''}`).join('\n') : '✅ Активных задач по этому фильтру нет.';
+          if (Array.isArray(parsed.events)) return parsed.events.length ? `📅 События (${parsed.events.length}):\n` + parsed.events.slice(0, 15).map(ev => `• ${new Date(ev.start_at).toLocaleString('ru-RU', { timeZone: 'Europe/Minsk', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} — ${ev.title}`).join('\n') : '📅 Событий не найдено.';
+          if (parsed.success) return 'Готово! ✅';
         } catch(e) {}
-        return 'Сделано! (бот промолчал, но функция выполнена)';
+        return 'Готово! ✅';
       }
       return message.content || 'Не удалось получить ответ';
     }
@@ -5450,9 +5529,11 @@ async function askAI(userMessage, context = '', imageUrl = null, disableTools = 
         try {
           const parsed = JSON.parse(messages[messages.length - 1].content);
           if (parsed.message) return parsed.message;
-          if (parsed.success) return 'Готово! (лимит ИИ на красивый ответ)';
+          if (Array.isArray(parsed.tasks)) return parsed.tasks.length ? `📋 Задачи (${parsed.tasks.length}):\n` + parsed.tasks.slice(0, 15).map(t => `• ${t.title}${t.deadline ? ' (до ' + t.deadline + ')' : ''}`).join('\n') : '✅ Активных задач по этому фильтру нет.';
+          if (Array.isArray(parsed.events)) return parsed.events.length ? `📅 События (${parsed.events.length}):\n` + parsed.events.slice(0, 15).map(ev => `• ${new Date(ev.start_at).toLocaleString('ru-RU', { timeZone: 'Europe/Minsk', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} — ${ev.title}`).join('\n') : '📅 Событий не найдено.';
+          if (parsed.success) return 'Готово! ✅';
         } catch(err) {}
-        return 'Сделано! (лимит ИИ на красивый ответ)';
+        return 'Готово! ✅';
       }
       throw e;
     }
@@ -8272,6 +8353,13 @@ bot.on('poll_answer', async (answer) => {
         const errRecord = `Ошибка в тесте: «${cleanQ}» (выбрал(а) "${chosenText}" вместо "${correctText}")`;
         await saveHwWarmupErrorsToDossier(st, errRecord, actor.name, errRecord).catch(() => {});
       }
+    } else if (isCorrect && st && !isParentPoll) {
+      // Если ученик ВЕРНО ответил на вопрос-реванш (по Эббингаузу / прошлым ошибкам) ИЛИ закрыл раунд из 3 вопросов без ошибок — списываем отработанную ошибку!
+      const isRevengeQ = /реванш|ловушк|повтор/i.test(pollInfo.question || '');
+      const isPerfectRound = prog.pollsAnswered >= 3 && prog.pollsAnswered % 3 === 0 && prog.pollsCorrect >= prog.pollsAnswered;
+      if (isRevengeQ || isPerfectRound) {
+        await graduateOldStudentErrorBot(st, `${pollInfo.question || ''} ${correctText}`).catch(() => {});
+      }
     }
 
     // Когда ученик ответил на все 3 вопроса раунда — присылаем обновлённый статус готовности ДЗ и клавиатуру
@@ -8468,7 +8556,11 @@ async function sendLessonsSummary(chatId, messageId = null) {
 
     let text = '📚 *Репетиторство и уроки:*\n\n';
 
-    const { data: allConducted } = await db.from('lessons').select('*').eq('status', 'Проведен').order('date', { ascending: false });
+    const { data: allConducted } = await db.from('lessons')
+      .select('id, student_id, date, topic, homework')
+      .eq('status', 'Проведен')
+      .order('date', { ascending: false })
+      .limit(30);
     const prepButtons = [];
     text += '🕐 *Предстоящие занятия:*\n';
     if (!upcoming || upcoming.length === 0) {
@@ -8484,11 +8576,11 @@ async function sendLessonsSummary(chatId, messageId = null) {
         if (l.topic) text += `    _Тема: ${l.topic}_\n`;
         const prev = (allConducted || []).find(c => c.student_id === l.student_id);
         if (prev) {
-          const prevHw = (prev.homework || '').split('\\n[МАТЕРИАЛЫ]:')[0].trim();
-          const isChecked = prevHw.includes('[ДЗ_ПРОВЕРЕНО]');
-          const cleanHw = prevHw.replace('[ДЗ_ПРОВЕРЕНО]', '').trim();
+          const rawPrevHw = prev.homework || '';
+          const isChecked = rawPrevHw.includes('[ДЗ_ПРОВЕРЕНО]');
+          const cleanHw = cleanHomeworkTextBot(rawPrevHw).slice(0, 140);
           if (prev.topic) text += `    ⏪ _Прошлый раз: ${prev.topic}_\n`;
-          if (cleanHw) text += `    📌 *Проверить ДЗ:* ${cleanHw} ${isChecked ? '✅' : '⚠️'}\n`;
+          if (cleanHw) text += `    📌 *Проверить ДЗ:* ${cleanHw}${cleanHw.length >= 140 ? '…' : ''} ${isChecked ? '✅' : '⚠️'}\n`;
         }
         prepButtons.push([
           { text: `🔮 Perplexity: ${l.students?.name || 'Ученик'}`, callback_data: `lesson_perplexity:${l.id}` },
@@ -9186,7 +9278,11 @@ ${cardTasks ? `ЭТАЛОННЫЕ ЗАДАНИЯ/ОТВЕТЫ К НАШЕМУ У
         rawProg.photoFeedback = finalOcrText;
         if (lastLs && ocrAnalysis) {
           await persistPhotoHwData(lastLs, actor, largestPhoto.file_id, finalOcrText);
-          await saveHwWarmupErrorsToDossier(st, ocrAnalysis.slice(0, 450), actor.name, `Фото ДЗ: ${ocrAnalysis.slice(0, 120)}`).catch(() => {});
+          if (/ошибок нет|без ошибок|вс[её]\s+верно|вс[её]\s+правильно/i.test(ocrAnalysis)) {
+            await graduateOldStudentErrorBot(st, lastLs?.topic || '').catch(() => {});
+          } else {
+            await saveHwWarmupErrorsToDossier(st, ocrAnalysis.slice(0, 450), actor.name, `Фото ДЗ: ${ocrAnalysis.slice(0, 120)}`).catch(() => {});
+          }
         }
 
         const studentOcrMsg = `📸 *Фото тетрадки принято и зачтено, ${actor.name}!* 🌟\n📊 *Готовность ДЗ: ${updatedProg.pct}%* | 🔥 *Серия: ${newStreak} (+15 XP)*\n\n🤖 *Разбор твоего письменного ДЗ:*\n${finalOcrText}\n\n👇 *Кнопка «✅ Я сделал(а) ДЗ!» разблокирована — можешь нажимать её!*`;
@@ -9701,7 +9797,7 @@ ${routerAcademic ? `АКАДЕМИЧЕСКАЯ СПРАВКА ПО ГРАММА�
       });
     }
     // --- БЫСТРЫЙ ПЕРЕХВАТ ЗАПРОСОВ ИГОРЯ ОБ УСПЕХАХ, ДЗ, БРИФЕ УРОКОВ, ГОЛОСОВОМ ДЕБРИФИНГЕ И НОВОВВЕДЕНИЯХ ---
-    const progressQueryRegex = /(?:как\s+(?:там\s+)?(?:успехи|дела|дз|домашка|прогресс)|отч[её]т\s+по|статистика\s+по|сводка\s+по|сколько\s+(?:прош[её]л|сделал|уроков)|кто\s+(?:не\s+)?сделал\s+дз|(?:сделал|сдал|выполнил|готов)[аиоы]?\b[\s\S]{0,35}\b(?:дз|домашк)|(?:дз|домашк)\b[\s\S]{0,35}\b(?:сделал|сдал|выполнил|готов)[аиоы]?|проверь\s+(?:дз|домашк)|успеваемость)/i;
+    const progressQueryRegex = /(?:как\b[\s\S]{0,30}\b(?:успехи|дз|домашк|домашн|прогресс)|успехи[\s\S]{0,25}(?:дз|домашк|домашн)|отч[её]т\s+по|статистика\s+по|сводка\s+по|сколько\s+(?:прош[её]л|сделал|уроков)|кто\s+(?:не\s+)?сделал\s+дз|(?:сделал|сдал|выполнил|готов)[аиоы]?\b[\s\S]{0,35}\b(?:дз|домашк|домашн)|(?:дз|домашк|домашн\w*\s+задан\w*)\b[\s\S]{0,35}\b(?:сделал|сдал|выполнил|готов)[аиоы]?|проверь\s+(?:дз|домашк)|успеваемость)/i;
     const nudgeQueryRegex = /^(?:напомни|пни|напиши)\s+(?:про\s+дз|детям\s+про\s+дз|ученикам\s+про\s+дз|насч[её]т\s+дз)/i;
     const innovationsBroadcastRegex = /(?:расскажи|отправь|напиши|разошли|скинь|объясни)\s+(?:вс[её]м\s+)?(?:детям|ученикам|родителям|ребятам|[а-яё\s]+)?\s*(?:про\s+|о\s+)?(?:нововведен|обновлен|щит|правил[ао]\s+бота|новые\s+правила|принцип\s+дз)/i;
     const morningTutorBriefRegex = /(?:план\s+уроков|бриф\s+уроков|какие\s+(?:сегодня\s+)?уроки|кто\s+сегодня\s+занимается|уроки\s+на\s+сегодня)/i;
@@ -9843,19 +9939,8 @@ ${routerAcademic ? `АКАДЕМИЧЕСКАЯ СПРАВКА ПО ГРАММА�
       await saveMessage('assistant', reply);
     }
 
-    // Отправляем (разбиваем длинные сообщения)
-    if (reply.length > 4000) {
-      const chunks = reply.match(/.{1,4000}/gs) || [reply];
-      for (const chunk of chunks) {
-        await bot.sendMessage(chatId, chunk, { parse_mode: 'Markdown' }).catch(() => {
-          bot.sendMessage(chatId, chunk); // Без Markdown если ошибка парсинга
-        });
-      }
-    } else {
-      await bot.sendMessage(chatId, reply, { parse_mode: 'Markdown' }).catch(() => {
-        bot.sendMessage(chatId, reply);
-      });
-    }
+    // Отправляем через sendCleanMessage (чистый HTML без сырых ** и ### + авто-разбивка длинных ответов!)
+    await sendCleanMessage(chatId, reply);
   } catch(e) {
     console.error('Bot message error:', e);
     const errText = (e.message || '') + (e.cause ? ' ' + e.cause.message : '');
@@ -10026,10 +10111,8 @@ function sendProactiveMessage(text) {
     console.warn('⚠️ CHAT_ID не задан. Отправь /start боту, чтобы зарегистрировать.');
     return;
   }
-  bot.sendMessage(CHAT_ID, text, { parse_mode: 'Markdown' }).catch(err => {
+  sendCleanMessage(CHAT_ID, text).catch(err => {
     console.error('Ошибка отправки проактивного сообщения:', err.message);
-    // Попробуем без Markdown
-    bot.sendMessage(CHAT_ID, text).catch(() => {});
   });
 }
 
