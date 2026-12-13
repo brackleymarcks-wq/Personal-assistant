@@ -2501,6 +2501,7 @@ const TutoringPage = {
   formatStudentNameWith(name = '') {
     if (!name) return 'учеником';
     const trimmed = name.trim();
+    if (/арина\s+и\s+матвей/i.test(trimmed)) return 'Ариной и Матвеем';
     const parts = trimmed.split(/\s+/);
     if (parts.length === 2) {
       let [first, last] = parts;
@@ -3297,18 +3298,14 @@ const TutoringPage = {
   async sendHwToStudentTelegram(studentId, lessonId = null) {
     let st = this.students.find(s => s.id === studentId);
     if (!st) return UI.toast('Выберите ученика', 'warning');
+    try {
+      const freshStudents = await DB.getStudents();
+      if (Array.isArray(freshStudents) && freshStudents.length > 0) {
+        this.students = freshStudents;
+        st = this.students.find(s => s.id === studentId) || st;
+      }
+    } catch (_) {}
     let dossier = this.parseStudentDossier(st);
-
-    if (!dossier.tgId && !dossier.tgUser) {
-      try {
-        const freshStudents = await DB.getStudents();
-        if (Array.isArray(freshStudents) && freshStudents.length > 0) {
-          this.students = freshStudents;
-          st = this.students.find(s => s.id === studentId) || st;
-          dossier = this.parseStudentDossier(st);
-        }
-      } catch (_) {}
-    }
 
     if (!dossier.tgId && !dossier.tgUser) {
       UI.toast(`Ученик ${st.name} ещё не подключён к ТГ-боту — копирую ссылку-приглашение!`, 'info');
@@ -3363,6 +3360,7 @@ const TutoringPage = {
 
     this.dispatcherCards = draftCards || savedCards;
     this._currentDispatcherStudent = st;
+    this._currentDispatcherLesson = ls || null;
     document.getElementById('hw-disp-topic').value = draftTopic || ls?.topic || '';
     document.getElementById('hw-disp-text').value = draftHw || cleanHwText || '';
     document.getElementById('hw-disp-scenario').value = draftScenario || existingScenario || '';
@@ -3401,7 +3399,7 @@ const TutoringPage = {
     if (parentSection && parentContainer) {
       if (sendParentChecked) {
         parentSection.classList.remove('hidden');
-        const parentDraft = this.buildParentReportDraft(st, dossier, null, topic, cleanHw);
+        const parentDraft = this.buildParentReportDraft(st, dossier, this._currentDispatcherLesson || null, topic, cleanHw);
         parentContainer.innerHTML = this.renderTelegramPreviewBubble({
           type: 'parent',
           recipientName: 'Родитель',
@@ -4312,18 +4310,35 @@ const TutoringPage = {
     }
 
     // 4. Распознаём ключевые грамматические темы по сути контента и сортируем по ДОМИНИРУЮЩЕЙ частоте упоминаний
-    // (чтобы 2 упоминания старой темы в разминке не перебивали 30+ упоминаний главной темы урока!)
+    // (чтобы 1–2 упоминания старой темы в разминке не перебивали главную тему урока!)
     const scoredGrammar = [];
     const countRe = (re) => (lower.match(re) || []).length;
     const ppcScore = countRe(/present perfect continuous|\bppc\b|\b(?:have|has)\s+been\s+[a-z]{2,}ing\b/g);
     const ppScore = Math.max(0, countRe(/present perfect/g) - countRe(/present perfect continuous/g));
     const pcScore = countRe(/past continuous/g) + (lower.includes('was') && lower.includes('were') && lower.includes('v-ing') ? 2 : 0);
     const pSimpleScore = countRe(/present simple/g);
+    const bothEitherScore = countRe(/\bboth\b[\s\S]{0,25}\band\b|\beither\b[\s\S]{0,25}\bor\b|\bneither\b[\s\S]{0,25}\bnor\b|both\s*\/\s*either\s*\/\s*neither|so do i|neither do i/g);
+    const quantifiersScore = countRe(/\ba few\b|\ba little\b|\bmuch\s*\/\s*many\b|\bfew\s*\/\s*little\b/g);
+    const tooEnoughScore = countRe(/\btoo\s+[a-z]+\b|\b[a-z]+\s+enough\b|\benough\s+[a-z]+\b|too\s*\/\s*enough/g);
+    const compScore = countRe(/comparative|superlative|степен[а-я]*\s+сравнен/g);
+
+    if (bothEitherScore >= 2) {
+      scoredGrammar.push({ label: 'Конструкции both / either / neither', score: bothEitherScore * 2 });
+    }
+    if (quantifiersScore >= 3) {
+      scoredGrammar.push({ label: 'Количественные местоимения (a few / a little, much / many)', score: quantifiersScore * 2 });
+    }
+    if (tooEnoughScore >= 3 && (lower.includes('слишком') || lower.includes('достаточно') || lower.includes('enough'))) {
+      scoredGrammar.push({ label: 'Конструкции too / enough', score: tooEnoughScore });
+    }
+    if (compScore >= 2) {
+      scoredGrammar.push({ label: 'Степени сравнения прилагательных', score: compScore * 2 });
+    }
 
     if (
       ppcScore > 0 ||
       /present perfect\s+(?:simple\s+)?(?:and|vs\.?|\/)\s+continuous/i.test(lower) ||
-      ((lower.includes('have been') || lower.includes('has been')) && (lower.includes('v-ing') || lower.includes('-ing')))
+      ((lower.includes('have been') || lower.includes('has been')) && lower.includes('v-ing'))
     ) {
       const label = (lower.includes('процесс или результат') || lower.includes('present perfect simple') || lower.includes('has chosen') || lower.includes('result') || lower.includes('present perfect'))
         ? 'Present Perfect Continuous vs Present Perfect (процесс и результат)'

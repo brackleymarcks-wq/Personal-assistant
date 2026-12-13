@@ -1106,7 +1106,13 @@ ${materialsBlock || 'Тема урока: "' + (currentLesson.topic || 'Общи
       }
     }
     if (mode === 'homework') {
-      out = out.replace(/\*\*/g, '').replace(/\*/g, '').trim();
+      out = out
+        .replace(/\*\*/g, '')
+        .replace(/\*/g, '')
+        .replace(/^#{1,4}\s+/gm, '')
+        .replace(/^\s*---+\s*$/gm, '')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
       if (!out || out.length < 40) {
         out = this.buildSmartFallbackHomework(studentCtx, currentLesson, prevLesson);
       } else if (!/Я сделал\(а\) ДЗ/i.test(out)) {
