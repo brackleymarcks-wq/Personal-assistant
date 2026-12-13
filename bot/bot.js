@@ -2136,21 +2136,24 @@ async function buildStudentAnalyticsAndProgressReport(st, options = { forParent:
     text += `• 🔥 *Текущая серия без пропусков (Streak):* ${doss.streak || 0} ДЗ подряд\n`;
 
     if (fixedDates.length > 0) {
-      text += `\n✅ *Когда была фиксация выполненного ДЗ:*\n${fixedDates.map(d => `  • ${d}`).join('\n')}\n`;
+      const shownFixed = fixedDates.slice(0, 6);
+      text += `\n✅ *Последние выполненные ДЗ:*\n${shownFixed.map(d => `  • ${d}`).join('\n')}${fixedDates.length > 6 ? `\n  _...и ещё ${fixedDates.length - 6} выполненных ДЗ_` : ''}\n`;
     }
     if (missedDates.length > 0) {
-      text += `\n⚠️ *Уроки, где ДЗ не было зафиксировано:*\n${missedDates.map(d => `  • ${d}`).join('\n')}\n`;
+      const shownMissed = missedDates.slice(0, 6);
+      text += `\n⚠️ *Уроки без фиксации ДЗ:*\n${shownMissed.map(d => `  • ${d}`).join('\n')}${missedDates.length > 6 ? `\n  _...и ещё ${missedDates.length - 6}_` : ''}\n`;
     }
 
     text += `\n━━━━━━━━━━━━━━\n`;
-    text += `📅 *2. ПОЛНАЯ ХРОНОЛОГИЯ ПРОЙДЕННЫХ УРОКОВ (${conducted.length}):*\n`;
-    text += lessonHistoryLines.length > 0 ? lessonHistoryLines.join('\n') : 'Пока нет проведённых уроков.';
+    const recentParentHistory = lessonHistoryLines.slice(0, 7);
+    text += `📅 *2. ХРОНОЛОГИЯ ПОСЛЕДНИХ УРОКОВ (показаны ${recentParentHistory.length} из ${conducted.length}):*\n`;
+    text += recentParentHistory.length > 0 ? recentParentHistory.join('\n') : 'Пока нет проведённых уроков.';
 
     if (latestLesson && currentSummary) {
       const latestDateStr = new Date(latestLesson.date).toLocaleDateString('ru-RU', { timeZone: 'Europe/Minsk' });
       text += `\n\n━━━━━━━━━━━━━━\n`;
       text += `🎯 *3. СТАТУС ТЕКУЩЕГО ДОМАШНЕГО ЗАДАНИЯ (урок от ${latestDateStr}):*\n`;
-      text += `• Тема: «${latestLesson.topic || 'Практика английского'}»\n`;
+      text += `• Тема: «${(latestLesson.topic || 'Практика английского').slice(0, 80)}»\n`;
       text += `• Выполнено сейчас: *${currentSummary.pct}%*\n`;
       if (currentSummary.groupBreakdownText) {
         text += `${currentSummary.groupBreakdownText}\n`;
@@ -2160,65 +2163,66 @@ async function buildStudentAnalyticsAndProgressReport(st, options = { forParent:
     }
 
     if (doss.errors || warmupErrors) {
-      text += `\n━━━━━━━━━━━━━━\n`;
-      text += `💡 *4. ЗОНЫ РОСТА И НАД ЧЕМ РАБОТАЕМ:*\n`;
-      if (doss.errors) text += `• По урокам: ${doss.errors}\n`;
-      if (warmupErrors) text += `• По ответам в тренажёре бота:\n${warmupErrors.split('\n').slice(0, 4).join('\n')}\n`;
+      const cleanErrForParent = (doss.errors || '')
+        .split(/\s*\|\s*/)
+        .map(s => s.trim())
+        .filter(s => s && !/^ТГ(?:\s*\([^)]+\))?:/i.test(s))
+        .join('; ')
+        .slice(0, 350);
+      if (cleanErrForParent || warmupErrors) {
+        text += `\n━━━━━━━━━━━━━━\n`;
+        text += `💡 *4. ЗОНЫ РОСТА И НАД ЧЕМ РАБОТАЕМ:*\n`;
+        if (cleanErrForParent) text += `• По урокам: ${cleanErrForParent}\n`;
+        if (warmupErrors) text += `• По ответам в тренажёре бота:\n${warmupErrors.split('\n').slice(0, 3).join('\n').slice(0, 350)}\n`;
+      }
     }
 
     text += `\n⏱ *Важно о формате ДЗ:* все наши домашние задания специально рассчитаны всего на *10–15 минут* (5 слов урока + 4 коротких предложения письменно в тетради с отправкой фото в бот). Главная цель — не перегружать ребёнка, а сформировать спокойную привычку выполнять небольшое задание стабильно после каждого урока! 🌟`;
   } else {
-    text += `📊 *ПОЛНЫЙ ОТЧЁТ ПО УЧЕНИКУ: ${st.name.toUpperCase()}*\n`;
+    text += `📊 *ОТЧЁТ ПО УЧЕНИКУ: ${st.name.toUpperCase()}*\n`;
     if (st.grade) text += `🎓 Класс/уровень: ${st.grade} | 💰 Ставка: ${st.price || 0} BYN\n`;
-    text += `📱 ТГ ученика: ${doss.tgId ? `подключён (${doss.tgUser || doss.tgId}) ✅` : 'не подключён ⚠️'} | 👨‍👩‍👧 ТГ родителя: ${doss.parentTgId ? `подключён (${doss.parentTgUser || doss.parentTgId}) ✅` : 'не подключён ⚠️'}\n`;
-    text += `\n━━━━━━━━━━━━━━\n`;
-    text += `📈 *1. СВОДКА: СКОЛЬКО ПРОШЁЛ И ДИСЦИПЛИНА ДЗ*\n`;
-    text += `• 📚 *Всего проведено уроков:* ${conducted.length}\n`;
-    text += `• 📌 *Всего задано ДЗ:* ${totalHwAssigned}\n`;
-    text += `• ✅ *Зафиксировано сделанных ДЗ:* ${fixedHwCount}${completedDenominator > 0 ? ` из ${completedDenominator} прошлых (${stabilityPct}%)` : ''}\n`;
-    text += `• ❌ *Не сделано / без фиксации:* ${missedHwCount}\n`;
-    text += `• ⏳ *В работе сейчас (текущее ДЗ):* ${inProgressCount > 0 && currentSummary ? `${currentSummary.pct}% (${currentSummary.hasNotebookPhoto ? '📸 фото сдано ✅' : 'ждём 📸 фото тетрадки 🔒'})` : 'нет активного долга'}\n`;
-    text += `• 🔥 *Ударный режим (Streak):* ${doss.streak || 0} ДЗ подряд\n`;
-
-    if (fixedDates.length > 0) {
-      text += `\n✅ *Когда была фиксация сделанного ДЗ (${fixedDates.length}):*\n${fixedDates.map(d => `  • ${d}`).join('\n')}\n`;
-    } else {
-      text += `\n✅ *Когда была фиксация сделанного ДЗ:* пока 0 зафиксированных ДЗ\n`;
-    }
-    if (missedDates.length > 0) {
-      text += `\n❌ *Когда НЕ было фиксации ДЗ (${missedDates.length}):*\n${missedDates.map(d => `  • ${d}`).join('\n')}\n`;
-    }
-
-    text += `\n━━━━━━━━━━━━━━\n`;
-    text += `📅 *2. ПОУРОЧНАЯ ХРОНОЛОГИЯ (ВСЕ ${conducted.length} УРОКОВ):*\n`;
-    text += lessonHistoryLines.length > 0 ? lessonHistoryLines.join('\n') : 'Уроков пока нет.';
+    text += `📱 ТГ ученика: ${doss.tgId ? `подключён ✅` : 'не подключён ⚠️'} | 👨‍👩‍👧 ТГ родителя: ${doss.parentTgId ? `подключён ✅` : 'не подключён ⚠️'}\n`;
 
     if (latestLesson && currentSummary) {
       const latestDateStr = new Date(latestLesson.date).toLocaleDateString('ru-RU', { timeZone: 'Europe/Minsk' });
-      text += `\n\n━━━━━━━━━━━━━━\n`;
-      text += `🎯 *3. ДЕТАЛИ ТЕКУЩЕГО ДЗ (от ${latestDateStr} — «${latestLesson.topic || 'Урок'}»):*\n`;
-      text += `• Готовность: *${currentSummary.pct}%* (Кнопка сдачи: ${currentSummary.canSubmit ? 'ОТКРЫТА ✅' : 'ЗАБЛОКИРОВАНА 🔒 — ждём фото тетрадки'})\n`;
+      text += `\n━━━━━━━━━━━━━━\n`;
+      text += `🎯 *1. ТЕКУЩЕЕ ДЗ К УРОКУ (от ${latestDateStr} — «${(latestLesson.topic || 'Урок').slice(0, 75)}»):*\n`;
+      text += `• Статус сдачи: *${currentSummary.canSubmit ? `✅ СДАНО (${currentSummary.pct}% + фото тетрадки)` : `❌ ЕЩЁ НЕ СДАНО (${currentSummary.pct}% из 75%, ${currentSummary.hasNotebookPhoto ? 'фото есть' : 'нет 📸 фото тетрадки 🔒'})`}*\n`;
       if (currentSummary.groupBreakdownText) {
         text += `${currentSummary.groupBreakdownText}\n`;
       }
       text += `• Выполнено:\n  • ${currentSummary.doneText}\n`;
       text += `• Осталось:\n  • ${currentSummary.leftText}\n`;
       if (currentSummary.photoFeedback) {
-        text += `\n🤖 *Последняя ОС бота по фото тетрадки:*\n${currentSummary.photoFeedback.slice(0, 450)}\n`;
+        text += `\n🤖 *Последняя ОС бота по фото тетрадки:*\n${currentSummary.photoFeedback.slice(0, 320)}\n`;
       }
     }
 
+    text += `\n━━━━━━━━━━━━━━\n`;
+    text += `📈 *2. ОБЩАЯ ДИСЦИПЛИНА ДЗ:*\n`;
+    text += `• 📚 Проведено уроков: *${conducted.length}* | Задано ДЗ: *${totalHwAssigned}*\n`;
+    text += `• ✅ Сдано: *${fixedHwCount}*${completedDenominator > 0 ? ` из ${completedDenominator} (${stabilityPct}%)` : ''} | ❌ Пропущено: *${missedHwCount}*\n`;
+    text += `• 🔥 Серия активности (Streak): *${doss.streak || 0}* | 🛡️ Щитов: *${doss.shields ?? 1}/3*\n`;
+
+    text += `\n━━━━━━━━━━━━━━\n`;
+    const recentTeacherHistory = lessonHistoryLines.slice(0, 7);
+    text += `📅 *3. ПОСЛЕДНИЕ УРОКИ (${recentTeacherHistory.length} из ${conducted.length}):*\n`;
+    text += recentTeacherHistory.length > 0 ? recentTeacherHistory.join('\n') : 'Уроков пока нет.';
+    if (lessonHistoryLines.length > 7) {
+      text += `\n_...и ещё ${lessonHistoryLines.length - 7} более ранних уроков в базе._`;
+    }
+
     if (doss.errors || warmupErrors) {
-      text += `\n━━━━━━━━━━━━━━\n`;
-      text += `⚠️ *4. НАКОПЛЕННЫЕ ОШИБКИ (УРОКИ + ТГ-БОТ):*\n`;
-      if (doss.errors) text += `• Из уроков: ${doss.errors}\n`;
-      if (warmupErrors) text += `• Из ответов в боте:\n${warmupErrors}\n`;
+      text += `\n\n━━━━━━━━━━━━━━\n`;
+      text += `⚠️ *4. ПОСЛЕДНИЕ ОШИБКИ (ДЛЯ РАЗМИНКИ):*\n`;
+      if (doss.errors) text += `• ${doss.errors.slice(-420)}\n`;
+      if (warmupErrors) text += `• Из бота:\n${warmupErrors.split('\n').slice(0, 3).join('\n').slice(0, 350)}\n`;
     }
 
     if (planned.length > 0) {
       const nextP = planned[planned.length - 1];
       const nextDStr = new Date(nextP.date).toLocaleString('ru-RU', { timeZone: 'Europe/Minsk', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-      text += `\n🗓 *Следующий запланированный урок:* ${nextDStr} (${nextP.topic || 'тема не указана'})`;
+      text += `\n🗓 *Следующий запланированный урок:* ${nextDStr} (${(nextP.topic || 'тема не указана').slice(0, 65)})`;
     }
   }
 
@@ -3087,17 +3091,55 @@ function formatToTelegramHtml(text) {
 }
 
 async function sendCleanMessage(chatId, text, options = {}) {
-  const html = formatToTelegramHtml(text);
-  try {
-    return await bot.sendMessage(chatId, html, {
-      parse_mode: 'HTML',
-      disable_web_page_preview: true,
-      ...options
-    });
-  } catch (err) {
-    const plain = text.replace(/[*_`#]/g, '').trim();
-    return await bot.sendMessage(chatId, plain, options);
+  const safeText = String(text || '');
+  const MAX_CHUNK = 3700;
+  // Разбиваем длинные сообщения (>3700 симв.) по переносам строк, чтобы НИКОГДА не получать ETELEGRAM: 400 message is too long!
+  if (safeText.length <= MAX_CHUNK) {
+    const html = formatToTelegramHtml(safeText);
+    if (html.length <= 4050) {
+      try {
+        return await bot.sendMessage(chatId, html, {
+          parse_mode: 'HTML',
+          disable_web_page_preview: true,
+          ...options
+        });
+      } catch (err) {
+        const plain = safeText.replace(/[*_`#]/g, '').trim().slice(0, 4050);
+        return await bot.sendMessage(chatId, plain, options);
+      }
+    }
   }
+
+  const lines = safeText.split('\n');
+  const chunks = [];
+  let cur = '';
+  for (const line of lines) {
+    if ((cur + '\n' + line).length > MAX_CHUNK && cur.length > 0) {
+      chunks.push(cur);
+      cur = line.slice(0, MAX_CHUNK);
+    } else {
+      cur = cur ? (cur + '\n' + line) : line.slice(0, MAX_CHUNK);
+    }
+  }
+  if (cur) chunks.push(cur);
+
+  let lastRes = null;
+  for (let i = 0; i < chunks.length; i++) {
+    const isLast = i === chunks.length - 1;
+    const chunkOpts = isLast ? options : {};
+    const htmlChunk = formatToTelegramHtml(chunks[i]);
+    try {
+      lastRes = await bot.sendMessage(chatId, htmlChunk, {
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+        ...chunkOpts
+      });
+    } catch (err) {
+      const plainChunk = chunks[i].replace(/[*_`#]/g, '').trim().slice(0, 4050);
+      lastRes = await bot.sendMessage(chatId, plainChunk, chunkOpts);
+    }
+  }
+  return lastRes;
 }
 
 async function sendTtsAudio(chatId, phrase, title = 'Произношение слов', caption = '🔊 Послушай произношение на английском') {
@@ -9659,7 +9701,7 @@ ${routerAcademic ? `АКАДЕМИЧЕСКАЯ СПРАВКА ПО ГРАММА�
       });
     }
     // --- БЫСТРЫЙ ПЕРЕХВАТ ЗАПРОСОВ ИГОРЯ ОБ УСПЕХАХ, ДЗ, БРИФЕ УРОКОВ, ГОЛОСОВОМ ДЕБРИФИНГЕ И НОВОВВЕДЕНИЯХ ---
-    const progressQueryRegex = /(?:как\s+(?:там\s+)?(?:успехи|дела|дз|домашка|прогресс)|отч[её]т\s+по|статистика\s+по|сводка\s+по|сколько\s+(?:прош[её]л|сделал|уроков)|кто\s+сделал\s+дз|(?:сделал|сдал|выполнил)[аи]?\s+(?:ли\s+)?(?:дз|домашк)|успеваемость)/i;
+    const progressQueryRegex = /(?:как\s+(?:там\s+)?(?:успехи|дела|дз|домашка|прогресс)|отч[её]т\s+по|статистика\s+по|сводка\s+по|сколько\s+(?:прош[её]л|сделал|уроков)|кто\s+(?:не\s+)?сделал\s+дз|(?:сделал|сдал|выполнил|готов)[аиоы]?\b[\s\S]{0,35}\b(?:дз|домашк)|(?:дз|домашк)\b[\s\S]{0,35}\b(?:сделал|сдал|выполнил|готов)[аиоы]?|проверь\s+(?:дз|домашк)|успеваемость)/i;
     const nudgeQueryRegex = /^(?:напомни|пни|напиши)\s+(?:про\s+дз|детям\s+про\s+дз|ученикам\s+про\s+дз|насч[её]т\s+дз)/i;
     const innovationsBroadcastRegex = /(?:расскажи|отправь|напиши|разошли|скинь|объясни)\s+(?:вс[её]м\s+)?(?:детям|ученикам|родителям|ребятам|[а-яё\s]+)?\s*(?:про\s+|о\s+)?(?:нововведен|обновлен|щит|правил[ао]\s+бота|новые\s+правила|принцип\s+дз)/i;
     const morningTutorBriefRegex = /(?:план\s+уроков|бриф\s+уроков|какие\s+(?:сегодня\s+)?уроки|кто\s+сегодня\s+занимается|уроки\s+на\s+сегодня)/i;
@@ -9752,7 +9794,20 @@ ${routerAcademic ? `АКАДЕМИЧЕСКАЯ СПРАВКА ПО ГРАММА�
     if (progressQueryRegex.test(textToProcess.trim())) {
       bot.sendChatAction(chatId, 'typing');
       const { data: allSt } = await db.from('students').select('*').order('name');
-      const matchedSt = matchStudent(allSt || [], textToProcess);
+      let matchedSt = matchStudent(allSt || [], textToProcess);
+      // Если спросил местоимением («сделали они дз на 75%?», «она сдала дз?») — смотрим, о ком шла речь в последних 2 сообщениях!
+      if (!matchedSt && /\b(он|она|они|них|не[её]|него|ребята)\b/i.test(textToProcess) && !/\b(все|кто)\b/i.test(textToProcess)) {
+        try {
+          const recentCtx = await getRecentMessages(3);
+          for (let rIdx = recentCtx.length - 1; rIdx >= 0; rIdx--) {
+            const candidate = matchStudent(allSt || [], recentCtx[rIdx]?.content || '');
+            if (candidate) {
+              matchedSt = candidate;
+              break;
+            }
+          }
+        } catch (_) {}
+      }
       if (matchedSt) {
         const rep = await buildStudentAnalyticsAndProgressReport(matchedSt, { forParent: false });
         await sendCleanMessage(chatId, rep.text, {
