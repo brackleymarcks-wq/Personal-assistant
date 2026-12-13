@@ -955,124 +955,250 @@ const TutoringPage = {
       sContainer.innerHTML = `<div class="empty-state" style="padding:32px;background:var(--bg-surface);border-radius:16px;text-align:center;"><i data-lucide="user-plus" style="width:32px;height:32px;opacity:0.3;margin-bottom:12px;"></i><br><span style="color:var(--text-secondary);font-size:14px;">Нет добавленных учеников</span></div>`;
     } else {
       sContainer.innerHTML = this.students.map(st => {
-        const opacity = st.active ? '1' : '0.5';
-        
-        // Find unpaid lessons for this student
-        const unpaidCount = this.lessons.filter(l => l.student_id === st.id && l.status === 'Проведен' && !l.paid).length;
-        const debtBadge = unpaidCount > 0 ? `<div onclick="event.stopPropagation(); TutoringPage.openPaymentHistoryModal('${st.id}', 'unpaid')" title="Нажмите, чтобы посмотреть неоплаченные уроки ${this.escapeHtml(st.name)}" style="background:rgba(239, 68, 68, 0.1);color:var(--danger);font-size:11px;font-weight:700;padding:2px 8px;border-radius:12px;border:1px solid rgba(239,68,68,0.2);cursor:pointer;display:inline-flex;align-items:center;gap:4px;">⏳ Не оплачено: ${this.pluralizeLessons(unpaidCount)}</div>` : '';
+        const opacity = st.active ? '1' : '0.55';
 
-        // Extract notes from schedule
+        // Неоплаченные проведённые уроки ученика (точное количество + сумма BYN)
+        const unpaidLessons = this.lessons.filter(l => l.student_id === st.id && l.status === 'Проведен' && !l.paid);
+        const unpaidCount = unpaidLessons.length;
+        const unpaidAmount = unpaidLessons.reduce((acc, l) => acc + this.getLessonPrice(l, st), 0);
+        const debtBadge = unpaidCount > 0
+          ? `<div onclick="event.stopPropagation(); TutoringPage.openPaymentHistoryModal('${st.id}', 'unpaid')" title="Нажмите, чтобы посмотреть неоплаченные уроки (${this.escapeHtml(st.name)})" style="background:rgba(239, 68, 68, 0.11);color:var(--danger);font-size:11px;font-weight:700;padding:3px 9px;border-radius:9px;border:1px solid rgba(239,68,68,0.28);cursor:pointer;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;">⏳ Долг: ${unpaidCount} ур. (${unpaidAmount} BYN)</div>`
+          : `<span style="font-size:11px;padding:3px 9px;border-radius:9px;background:rgba(16,185,129,0.12);color:var(--success);border:1px solid rgba(16,185,129,0.22);font-weight:700;white-space:nowrap;">✅ Всё оплачено</span>`;
+
+        // Досье ученика
         const dossier = this.parseStudentDossier(st);
-        // Find latest homework lesson for this student
-        const lastHwLesson = this.lessons
-          .filter(l => l.student_id === st.id && l.homework && l.homework.trim())
-          .sort((a,b) => new Date(b.date) - new Date(a.date))[0];
-        let hwStatusBadge = '';
-        if (lastHwLesson) {
-          const rawHw = lastHwLesson.homework || '';
-          const tel = this.parseHomeworkBotTelemetry(rawHw, st.name);
-          const cleanHwText = this.cleanHomeworkText(rawHw);
-          const groupChip = tel.isGroup
-            ? `<div style="margin-top:4px;font-size:10px;color:var(--text-secondary);display:flex;gap:8px;flex-wrap:wrap;"><span>👧 Арина: <b>${tel.arinaDone ? '📸 сдано ✅' : `${tel.arinaPct}%`}</b></span><span>👦 Матвей: <b>${tel.matveyDone ? '📸 сдано ✅' : `${tel.matveyPct}%`}</b></span></div>`
-            : '';
-          if ((tel.isDone || tel.hasPhoto) && !tel.isChecked) {
-            hwStatusBadge = `<div style="margin-top:8px;padding:6px 10px;border-radius:8px;background:rgba(59,130,246,0.1);border:1px solid rgba(59,130,246,0.25);font-size:11px;min-width:0;overflow:hidden;"><div style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><span style="color:#2563eb;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;">${tel.hasPhoto ? '📸 Фото тетрадки проверено' : '📬 Сдано в ТГ'} (${tel.pct}%): ${this.escapeHtml(cleanHwText || 'Домашка')}</span><button class="btn btn-secondary btn-xs" style="font-size:10px;padding:2px 6px;color:var(--success);border-color:rgba(16,185,129,0.3);flex-shrink:0;" onclick="event.stopPropagation(); TutoringPage.markPrevHwChecked('${lastHwLesson.id}')">✅ Проверено</button></div>${groupChip}</div>`;
-          } else if (tel.isChecked) {
-            hwStatusBadge = `<div style="margin-top:8px;padding:4px 8px;border-radius:8px;background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.2);font-size:11px;color:var(--success);min-width:0;overflow:hidden;"><div style="display:flex;align-items:center;gap:6px;"><i data-lucide="check-circle" style="width:12px;height:12px;flex-shrink:0;"></i> <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;">✅ ДЗ проверено${tel.hasPhoto ? ' (📸 с фото)' : ''}: ${this.escapeHtml(cleanHwText || 'Задание')}</span></div>${groupChip}</div>`;
-          } else if (cleanHwText || tel.pct > 0) {
-            const progChip = tel.pct > 0 ? `<span style="background:rgba(245,158,11,0.15);color:#d97706;font-weight:700;padding:1px 6px;border-radius:6px;font-size:10px;flex-shrink:0;">⏳ В ТГ: ${tel.pct}%</span>` : '';
-            hwStatusBadge = `<div style="margin-top:8px;padding:4px 8px;border-radius:8px;background:var(--bg-primary);border:1px solid var(--border-light);font-size:11px;color:var(--text-secondary);min-width:0;overflow:hidden;"><div style="display:flex;align-items:center;gap:6px;"><i data-lucide="edit-3" style="width:12px;height:12px;color:var(--accent);flex-shrink:0;"></i> <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;">ДЗ: ${this.escapeHtml(cleanHwText || 'Письменное задание')}</span>${progChip}</div>${groupChip}</div>`;
-          }
-        }
-        const displaySchedule = (dossier.schedule || '').replace(/\[[A-ZА-Я0-9_]+\]:[\s\S]*/g, '').trim() || 'Расписание не задано';
+        const displaySchedule = (dossier.schedule || '').replace(/\[[A-ZА-Я0-9_]+\]:[\s\S]*/g, '').trim() || 'Не задано';
         const hasTg = !!(dossier.tgId && dossier.tgId.trim());
         const hasParentTg = !!(dossier.parentTgId && dossier.parentTgId.trim());
         const parentDisplay = this.getParentDisplayName(st, dossier);
         const errorsList = (dossier.errors || '').split(/[;\n|]+/).map(s => s.trim()).filter(Boolean);
         const vocabPreview = (dossier.vocab || '').trim();
+        const vocabItems = vocabPreview ? vocabPreview.split(/[,;\n]+/).map(s => s.trim()).filter(Boolean) : [];
+
+        // Находим актуальный урок с реальным ДЗ (чтобы пустой будущий урок с презентацией не перекрывал текущее ДЗ)
+        const studentHwCandidates = this.lessons
+          .filter(l => {
+            if (l.student_id !== st.id || l.status === 'Отменен') return false;
+            const raw = (l.homework || '').trim();
+            if (!raw) return false;
+            if (/\[(ПРОГРЕСС_|ФОТО_ДЗ_|ДЗ_СДАНО|ДЗ_ПРОВЕРЕНО|КАРТОЧКИ_ДЗ)/.test(raw)) return true;
+            return this.cleanHomeworkText(raw).length > 5;
+          })
+          .sort((a, b) => new Date(b.date) - new Date(a.date));
+
+        const lastHwLesson = studentHwCandidates.find(l =>
+          l.status === 'Проведен' || /\[(ПРОГРЕСС_|ФОТО_ДЗ_|ДЗ_СДАНО|ДЗ_ПРОВЕРЕНО|ОТПРАВИТЬ_В_ТГ)/.test(l.homework || '')
+        ) || studentHwCandidates[0] || null;
+
+        const rawHw = lastHwLesson ? (lastHwLesson.homework || '') : '';
+        const tel = lastHwLesson
+          ? this.parseHomeworkBotTelemetry(rawHw, st.name)
+          : { isGroup: st.name.toLowerCase().includes('арина') && st.name.toLowerCase().includes('матвей'), isChecked: false, isDone: false, hasPhoto: false, pct: 0, botPct: 0, botStepsCount: 0, hasCards: false, wasDispatched: false, arinaPhoto: false, matveyPhoto: false, arinaSubmitted: false, matveySubmitted: false, arinaDone: false, matveyDone: false, arinaPct: 0, matveyPct: 0, feedbackBlocks: [] };
+        const cleanHwText = lastHwLesson ? this.cleanHomeworkText(rawHw) : '';
+
+        const hwLessonDateStr = lastHwLesson
+          ? new Date(lastHwLesson.date).toLocaleDateString('ru-RU', { timeZone: 'Europe/Minsk', day: 'numeric', month: 'short' })
+          : '';
+        const hwLessonTopic = lastHwLesson ? (lastHwLesson.topic || 'Урок английского') : '';
+
+        // Цвет и статус прогресс-бара ТГ-бота
+        const getBarGradient = (pctVal, photoOk, checkedOk, doneOk) => {
+          if (checkedOk) return 'linear-gradient(90deg, #10b981, #059669)';
+          if (doneOk || (photoOk && pctVal >= 75)) return 'linear-gradient(90deg, #3b82f6, #10b981)';
+          if (pctVal > 0) return 'linear-gradient(90deg, #f59e0b, #ea580c)';
+          return 'rgba(148, 163, 184, 0.25)';
+        };
+
+        let hwStatusHeaderRight = `<span style="font-size:11px;color:var(--text-muted);font-weight:600;">Нет активного ДЗ</span>`;
+        if (lastHwLesson) {
+          if (tel.isChecked) {
+            hwStatusHeaderRight = `<span style="font-size:11px;padding:2px 8px;border-radius:8px;background:rgba(16,185,129,0.14);color:var(--success);font-weight:700;border:1px solid rgba(16,185,129,0.25);">✅ Проверено • 100%</span>`;
+          } else if (tel.isDone || tel.hasPhoto) {
+            hwStatusHeaderRight = `
+              <div style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span style="font-size:11px;padding:2px 8px;border-radius:8px;background:rgba(59,130,246,0.13);color:#2563eb;font-weight:700;border:1px solid rgba(59,130,246,0.28);">${tel.hasPhoto ? '📸 Фото сдано' : '📬 Сдано'} • ${tel.pct}%</span>
+                <button type="button" class="btn btn-secondary btn-xs" style="font-size:10.5px;padding:2px 8px;height:22px;color:var(--success);border-color:rgba(16,185,129,0.35);background:rgba(16,185,129,0.08);font-weight:700;" onclick="event.stopPropagation(); TutoringPage.markPrevHwChecked('${lastHwLesson.id}')">✅ Зачесть</button>
+              </div>`;
+          } else if (tel.pct > 0 || tel.arinaPct > 0 || tel.matveyPct > 0) {
+            hwStatusHeaderRight = `<span style="font-size:11px;padding:2px 8px;border-radius:8px;background:rgba(245,158,11,0.15);color:#d97706;font-weight:700;border:1px solid rgba(245,158,11,0.28);">⏳ Выполняет в боте • ${tel.pct}%</span>`;
+          } else {
+            hwStatusHeaderRight = `<span style="font-size:11px;padding:2px 8px;border-radius:8px;background:var(--bg-hover);color:var(--text-secondary);font-weight:600;border:1px solid var(--border-light);">📭 Не приступал(а) • 0%</span>`;
+          }
+        }
+
+        let hwProgressBodyHtml = '';
+        if (!lastHwLesson) {
+          hwProgressBodyHtml = `
+            <div style="font-size:11.5px;color:var(--text-muted);padding:4px 0;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <span>Домашнее задание ещё не сформировано</span>
+              <button type="button" class="btn btn-secondary btn-xs" style="font-size:10.5px;padding:2px 8px;" onclick="event.stopPropagation(); TutoringPage.openLessonModal(null, '${st.id}')">+ Создать урок</button>
+            </div>`;
+        } else if (tel.isGroup) {
+          const renderActorBox = (label, actorPct, actorPhoto, actorSub) => {
+            const barGrad = getBarGradient(actorPct, actorPhoto, tel.isChecked, actorSub);
+            const stateText = tel.isChecked
+              ? '✅ Проверено'
+              : (actorSub ? '📬 Сдано' : (actorPhoto ? '📸 Фото есть' : (actorPct > 0 ? '⏳ В боте' : '📭 Ждём')));
+            return `
+              <div style="background:var(--bg-surface);border:1px solid var(--border-light);border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;gap:6px;min-width:0;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:11.5px;">
+                  <span style="font-weight:700;color:var(--text-primary);white-space:nowrap;">${label}</span>
+                  <span style="font-weight:800;font-size:11px;color:${actorPct >= 75 && actorPhoto ? 'var(--success)' : (actorPct > 0 ? '#d97706' : 'var(--text-muted)')};">${actorPct}% • ${stateText}</span>
+                </div>
+                <div style="position:relative;height:8px;border-radius:999px;background:rgba(148,163,184,0.18);overflow:hidden;">
+                  <div style="height:100%;width:${Math.max(actorPct > 0 ? 6 : 0, Math.min(100, actorPct))}%;background:${barGrad};border-radius:999px;transition:width 0.35s ease;"></div>
+                  <div title="Порог сдачи ДЗ: 75% + фото тетради" style="position:absolute;top:0;bottom:0;left:75%;width:1.5px;background:rgba(15,23,42,0.3);"></div>
+                </div>
+                <div style="display:flex;justify-content:space-between;align-items:center;font-size:10.5px;color:var(--text-secondary);">
+                  <span>🎛️ Бот: <b>${actorPhoto ? (actorPct >= 100 ? '60%' : (actorPct >= 95 ? '40%' : '20%+')) : `${Math.min(60, actorPct)}%`}</b></span>
+                  <span style="color:${actorPhoto ? 'var(--success)' : 'var(--text-muted)'};font-weight:600;">📸 Тетрадь: ${actorPhoto ? 'сдана ✅' : 'ждём 🔒'}</span>
+                </div>
+              </div>`;
+          };
+          hwProgressBodyHtml = `
+            <div style="display:grid;grid-template-columns:repeat(2, minmax(0, 1fr));gap:8px;">
+              ${renderActorBox('👧 Арина', tel.arinaPct, tel.arinaPhoto, tel.arinaSubmitted)}
+              ${renderActorBox('👦 Матвей', tel.matveyPct, tel.matveyPhoto, tel.matveySubmitted)}
+            </div>`;
+        } else {
+          const barGrad = getBarGradient(tel.pct, tel.hasPhoto, tel.isChecked, tel.isDone);
+          const canSubmit = tel.isChecked || tel.isDone || (tel.hasPhoto && tel.pct >= 75);
+          hwProgressBodyHtml = `
+            <div style="display:flex;flex-direction:column;gap:7px;">
+              <div style="position:relative;height:9px;border-radius:999px;background:rgba(148,163,184,0.18);overflow:hidden;">
+                <div style="height:100%;width:${Math.max(tel.pct > 0 ? 5 : 0, Math.min(100, tel.pct))}%;background:${barGrad};border-radius:999px;transition:width 0.35s ease;"></div>
+                <div title="Порог открытия кнопки «Я сделал(а) ДЗ»: 75% + фото тетради" style="position:absolute;top:0;bottom:0;left:75%;width:2px;background:rgba(15,23,42,0.28);"></div>
+              </div>
+              <div style="display:grid;grid-template-columns:repeat(3, minmax(0, 1fr));gap:6px;font-size:10.5px;">
+                <div style="padding:4px 7px;border-radius:7px;background:var(--bg-surface);border:1px solid var(--border-light);color:var(--text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="Интерактивные кнопки в боте: Слова (+20%), Правило (+20%), Тестик (+20%) — максимум 60%">
+                  🎛️ Бот: <b style="color:${tel.botPct > 0 ? 'var(--text-primary)' : 'var(--text-muted)'};">${tel.botPct}/60%</b>
+                </div>
+                <div style="padding:4px 7px;border-radius:7px;background:var(--bg-surface);border:1px solid ${tel.hasPhoto ? 'rgba(16,185,129,0.3)' : 'var(--border-light)'};color:${tel.hasPhoto ? 'var(--success)' : 'var(--text-secondary)'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="Обязательное фото письменного задания в тетради">
+                  📸 Фото: <b>${tel.hasPhoto ? 'Сдано ✅' : 'Ждём 🔒'}</b>
+                </div>
+                <div style="padding:4px 7px;border-radius:7px;background:var(--bg-surface);border:1px solid ${canSubmit ? 'rgba(16,185,129,0.3)' : 'var(--border-light)'};color:${canSubmit ? 'var(--success)' : 'var(--text-secondary)'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="Порог зачёта ДЗ: минимум 75% + проверенное фото тетради">
+                  🏁 Порог 75%: <b>${tel.isChecked || tel.isDone ? 'Зачтён ✅' : (canSubmit ? 'Открыт 🟢' : 'Закрыт 🔒')}</b>
+                </div>
+              </div>
+            </div>`;
+        }
 
         const borderColor = unpaidCount > 0 ? 'rgba(239, 68, 68, 0.35)' : 'var(--border-light)';
-        const glowEffect = unpaidCount > 0 ? 'box-shadow: 0 2px 14px rgba(239, 68, 68, 0.06);' : 'box-shadow: 0 2px 12px rgba(15, 23, 42, 0.04);';
+        const glowEffect = unpaidCount > 0 ? 'box-shadow: 0 3px 16px rgba(239, 68, 68, 0.06);' : 'box-shadow: 0 3px 14px rgba(15, 23, 42, 0.04);';
         const onMouseOver = unpaidCount > 0
-          ? "this.style.transform='translateY(-2px)';this.style.borderColor='var(--danger)';this.style.boxShadow='0 8px 22px rgba(239,68,68,0.14)';"
-          : "this.style.transform='translateY(-2px)';this.style.borderColor='var(--accent)';this.style.boxShadow='0 8px 22px var(--accent-alpha)';";
+          ? "this.style.transform='translateY(-2px)';this.style.borderColor='var(--danger)';this.style.boxShadow='0 10px 24px rgba(239,68,68,0.13)';"
+          : "this.style.transform='translateY(-2px)';this.style.borderColor='var(--accent)';this.style.boxShadow='0 10px 24px var(--accent-glow)';";
         const onMouseOut = unpaidCount > 0
-          ? "this.style.transform='none';this.style.borderColor='rgba(239, 68, 68, 0.35)';this.style.boxShadow='0 2px 14px rgba(239, 68, 68, 0.06)';"
-          : "this.style.transform='none';this.style.borderColor='var(--border-light)';this.style.boxShadow='0 2px 12px rgba(15, 23, 42, 0.04)';";
+          ? "this.style.transform='none';this.style.borderColor='rgba(239, 68, 68, 0.35)';this.style.boxShadow='0 3px 16px rgba(239, 68, 68, 0.06)';"
+          : "this.style.transform='none';this.style.borderColor='var(--border-light)';this.style.boxShadow='0 3px 14px rgba(15, 23, 42, 0.04)';";
 
-        const tabBtnStyle = (active) => `font-size:11px;font-weight:600;padding:4px 10px;border-radius:8px;border:1px solid ${active ? 'var(--accent)' : 'transparent'};background:${active ? 'var(--accent-alpha)' : 'transparent'};color:${active ? 'var(--accent)' : 'var(--text-secondary)'};cursor:pointer;transition:all 0.15s;`;
-        const switchTabJs = (tab) => `event.stopPropagation(); ['hw','err','voc'].forEach(t => { const p = document.getElementById('st-panel-${st.id}-' + t); const b = document.getElementById('st-tab-${st.id}-' + t); if (p) p.style.display = (t === '${tab}') ? 'block' : 'none'; if (b) { b.style.borderColor = (t === '${tab}') ? 'var(--accent)' : 'transparent'; b.style.background = (t === '${tab}') ? 'var(--accent-alpha)' : 'transparent'; b.style.color = (t === '${tab}') ? 'var(--accent)' : 'var(--text-secondary)'; } });`;
+        const tabBtnStyle = (active) => `font-size:11px;font-weight:700;padding:4px 10px;border-radius:7px;border:1px solid ${active ? 'var(--accent)' : 'transparent'};background:${active ? 'var(--accent-dim)' : 'transparent'};color:${active ? 'var(--accent)' : 'var(--text-secondary)'};cursor:pointer;transition:all 0.15s;`;
+        const switchTabJs = (tab) => `event.stopPropagation(); ['hw','err','voc'].forEach(t => { const p = document.getElementById('st-panel-${st.id}-' + t); const b = document.getElementById('st-tab-${st.id}-' + t); if (p) p.style.display = (t === '${tab}') ? 'block' : 'none'; if (b) { b.style.borderColor = (t === '${tab}') ? 'var(--accent)' : 'transparent'; b.style.background = (t === '${tab}') ? 'var(--accent-dim)' : 'transparent'; b.style.color = (t === '${tab}') ? 'var(--accent)' : 'var(--text-secondary)'; } });`;
 
         return `
-          <div class="glass-panel" data-id="${st.id}" style="padding:18px 20px;border-radius:18px;cursor:pointer;opacity:${opacity};transition:all 0.2s;background:var(--bg-surface);border:1px solid ${borderColor};${glowEffect}position:relative;overflow:hidden;min-width:0;max-width:100%;box-sizing:border-box;display:flex;flex-direction:column;gap:12px;" onmouseover="${onMouseOver}" onmouseout="${onMouseOut}">
-            ${!st.active ? '<div style="position:absolute;top:12px;right:12px;font-size:10px;background:var(--bg-secondary);padding:2px 8px;border-radius:12px;font-weight:600;">АРХИВ</div>' : ''}
+          <div class="glass-panel student-card-unified" data-id="${st.id}" style="padding:18px 20px;border-radius:20px;cursor:pointer;opacity:${opacity};transition:all 0.2s ease;background:var(--bg-surface);border:1px solid ${borderColor};${glowEffect}position:relative;overflow:hidden;min-width:0;max-width:100%;box-sizing:border-box;display:flex;flex-direction:column;gap:12px;" onmouseover="${onMouseOver}" onmouseout="${onMouseOut}">
+            ${!st.active ? '<div style="position:absolute;top:12px;right:12px;font-size:10px;background:var(--bg-active);padding:2px 8px;border-radius:12px;font-weight:700;">АРХИВ</div>' : ''}
 
-            <!-- 1. Единая шапка ученика -->
+            <!-- ПОЛОЧКА 1: Шапка ученика + Финансы -->
             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">
-              <div style="display:flex;align-items:center;gap:12px;min-width:0;">
-                <div style="width:42px;height:42px;flex-shrink:0;border-radius:14px;background:linear-gradient(135deg, var(--accent), var(--accent-vibrant));color:white;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:17px;box-shadow:0 3px 10px var(--accent-alpha);">
-                  ${st.name.charAt(0).toUpperCase()}
+              <div style="display:flex;align-items:center;gap:12px;min-width:0;flex:1;">
+                <div style="width:44px;height:44px;flex-shrink:0;border-radius:14px;background:linear-gradient(135deg, var(--accent), var(--accent-vibrant));color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:18px;box-shadow:0 4px 12px var(--accent-glow);">
+                  ${this.escapeHtml(st.name.charAt(0).toUpperCase())}
                 </div>
-                <div style="min-width:0;">
-                  <div style="font-weight:700;font-size:16px;color:var(--text-primary);display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                    <span>${this.escapeHtml(st.name)}</span>
-                    <span title="Ударный режим (ДЗ подряд)" style="font-size:11px;padding:2px 7px;border-radius:8px;background:rgba(249,115,22,0.12);color:#ea580c;font-weight:700;border:1px solid rgba(249,115,22,0.25);">🔥 ${dossier.streak || 0}</span>
-                    <span title="Щиты заморозки стрика" style="font-size:11px;padding:2px 7px;border-radius:8px;background:rgba(59,130,246,0.12);color:#2563eb;font-weight:700;border:1px solid rgba(59,130,246,0.25);">🛡️ ${dossier.shields ?? 1}/3</span>
+                <div style="min-width:0;flex:1;">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <span style="font-weight:800;font-size:16px;color:var(--text-primary);letter-spacing:-0.01em;">${this.escapeHtml(st.name)}</span>
+                    <span title="Ударный режим (сданных ДЗ подряд без пропусков)" style="font-size:11px;padding:2px 7px;border-radius:8px;background:rgba(249,115,22,0.12);color:#ea580c;font-weight:700;border:1px solid rgba(249,115,22,0.25);white-space:nowrap;">🔥 ${dossier.streak || 0}</span>
+                    <span title="Щиты заморозки стрика" style="font-size:11px;padding:2px 7px;border-radius:8px;background:rgba(59,130,246,0.12);color:#2563eb;font-weight:700;border:1px solid rgba(59,130,246,0.25);white-space:nowrap;">🛡️ ${dossier.shields ?? 1}/3</span>
                   </div>
-                  <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                    <span>${this.escapeHtml(st.grade || 'Уровень не указан')}</span>
-                    <span style="color:var(--border-medium);">•</span>
+                  <div style="font-size:12px;color:var(--text-secondary);margin-top:3px;display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+                    <span style="font-weight:600;color:var(--text-primary);opacity:0.85;">${this.escapeHtml(st.grade || 'Уровень не указан')}</span>
+                    <span style="opacity:0.4;">•</span>
                     <span style="display:inline-flex;align-items:center;gap:4px;"><i data-lucide="clock" style="width:12px;height:12px;color:var(--accent);"></i>${this.escapeHtml(displaySchedule)}</span>
                   </div>
                 </div>
               </div>
+
               <div style="display:flex;flex-direction:column;align-items:flex-end;gap:5px;flex-shrink:0;">
-                <div onclick="event.stopPropagation(); TutoringPage.openPaymentHistoryModal('${st.id}')" title="История оплат" style="font-weight:800;color:var(--accent);font-size:15px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:9px;background:var(--bg-primary);border:1px solid var(--border-light);">
-                  <span>${st.price} <span style="font-size:11px;font-weight:600;">BYN</span></span>
+                <div onclick="event.stopPropagation(); TutoringPage.openPaymentHistoryModal('${st.id}')" title="Открыть историю оплат ученика" style="font-weight:800;color:var(--accent);font-size:14.5px;cursor:pointer;display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:9px;background:var(--bg-primary);border:1px solid var(--border-light);">
+                  <span>${st.price} <span style="font-size:11px;font-weight:600;color:var(--text-secondary);">BYN</span></span>
                   <i data-lucide="receipt" style="width:12px;height:12px;color:var(--text-muted);"></i>
                 </div>
-                ${debtBadge || `<span style="font-size:10px;padding:2px 8px;border-radius:8px;background:rgba(16,185,129,0.12);color:var(--success);font-weight:700;">✅ Всё оплачено</span>`}
+                ${debtBadge}
               </div>
             </div>
 
-            <!-- 2. Единый блок контекста (программа / интересы / родитель) -->
-            <div style="display:flex;flex-wrap:wrap;gap:6px;font-size:11px;">
-              <span style="padding:3px 8px;border-radius:8px;background:var(--bg-primary);border:1px solid var(--border-light);color:var(--text-secondary);">📖 ${this.escapeHtml(dossier.unit || 'Программа не указана')}</span>
-              ${dossier.interests ? `<span style="padding:3px 8px;border-radius:8px;background:var(--bg-primary);border:1px solid var(--border-light);color:var(--text-secondary);">🎯 ${this.escapeHtml(dossier.interests)}</span>` : ''}
-              ${parentDisplay ? `<span style="padding:3px 8px;border-radius:8px;background:rgba(139,92,246,0.08);border:1px solid rgba(139,92,246,0.2);color:#7c3aed;">👨‍👩‍👧 ${this.escapeHtml(parentDisplay)}</span>` : ''}
+            <!-- ПОЛОЧКА 2: Единая сетка паспорта ученика (2x2 строго по полочкам) -->
+            <div style="display:grid;grid-template-columns:repeat(2, minmax(0, 1fr));gap:6px;font-size:11.5px;">
+              <div title="Программа / Учебник: ${this.escapeHtml(dossier.unit || 'Не указана')}" style="padding:6px 10px;border-radius:10px;background:var(--bg-primary);border:1px solid var(--border-light);display:flex;align-items:center;gap:6px;min-width:0;">
+                <span style="flex-shrink:0;">📖</span>
+                <span style="color:var(--text-muted);font-size:10.5px;flex-shrink:0;">Курс:</span>
+                <span style="color:var(--text-primary);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${this.escapeHtml(dossier.unit || 'Не указан')}</span>
+              </div>
+              <div title="Родители: ${this.escapeHtml(parentDisplay || 'Не указаны')}" style="padding:6px 10px;border-radius:10px;background:var(--bg-primary);border:1px solid var(--border-light);display:flex;align-items:center;gap:6px;min-width:0;">
+                <span style="flex-shrink:0;">👨‍👩‍👧</span>
+                <span style="color:var(--text-muted);font-size:10.5px;flex-shrink:0;">Род.:</span>
+                <span style="color:var(--text-primary);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${this.escapeHtml(parentDisplay || 'Не указаны')}</span>
+              </div>
+              <div title="Интересы: ${this.escapeHtml(dossier.interests || 'Не указаны')}" style="padding:6px 10px;border-radius:10px;background:var(--bg-primary);border:1px solid var(--border-light);display:flex;align-items:center;gap:6px;min-width:0;">
+                <span style="flex-shrink:0;">🎯</span>
+                <span style="color:var(--text-muted);font-size:10.5px;flex-shrink:0;">Хобби:</span>
+                <span style="color:var(--text-secondary);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${this.escapeHtml(dossier.interests || 'Не указаны')}</span>
+              </div>
+              <div title="Подключение к Telegram-боту (ученик и родители)" style="padding:6px 10px;border-radius:10px;background:var(--bg-primary);border:1px solid var(--border-light);display:flex;align-items:center;gap:6px;min-width:0;">
+                <span style="flex-shrink:0;">📡</span>
+                <span style="color:var(--text-muted);font-size:10.5px;flex-shrink:0;">ТГ-бот:</span>
+                <span style="color:var(--text-secondary);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Уч. ${hasTg ? '🟢' : '⚪'} • Род. ${hasParentTg ? '🟢' : '⚪'}</span>
+              </div>
             </div>
 
-            <!-- 3. Единый прокручиваемый блок с вкладками (ДЗ / Ошибки / Словарь) -->
-            <div onclick="event.stopPropagation();" style="background:var(--bg-primary);border:1px solid var(--border-light);border-radius:12px;padding:8px 10px;">
-              <div style="display:flex;align-items:center;gap:4px;margin-bottom:8px;border-bottom:1px solid var(--border-light);padding-bottom:6px;flex-wrap:wrap;">
-                <button type="button" id="st-tab-${st.id}-hw" onclick="${switchTabJs('hw')}" style="${tabBtnStyle(true)}">📌 Текущее ДЗ</button>
-                <button type="button" id="st-tab-${st.id}-err" onclick="${switchTabJs('err')}" style="${tabBtnStyle(false)}">⚠️ Ошибки (${errorsList.length})</button>
-                <button type="button" id="st-tab-${st.id}-voc" onclick="${switchTabJs('voc')}" style="${tabBtnStyle(false)}">🔤 Словарь</button>
+            <!-- ПОЛОЧКА 3: Живой процесс выполнения текущего ДЗ в ТГ-боте -->
+            <div onclick="event.stopPropagation(); ${lastHwLesson ? `TutoringPage.openLessonModal('${lastHwLesson.id}')` : ''}" title="${lastHwLesson ? 'Нажмите, чтобы открыть карточку этого урока и ДЗ' : ''}" style="background:var(--bg-primary);border:1px solid var(--border-light);border-radius:13px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;${lastHwLesson ? 'cursor:pointer;' : ''}">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;">
+                  <span style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.03em;color:var(--accent);white-space:nowrap;">🤖 ДЗ в ТГ-боте</span>
+                  ${lastHwLesson ? `<span style="font-size:11px;color:var(--text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${this.escapeHtml(hwLessonTopic)}">• ${this.escapeHtml(hwLessonDateStr)} — ${this.escapeHtml(hwLessonTopic)}</span>` : ''}
+                </div>
+                <div style="flex-shrink:0;">${hwStatusHeaderRight}</div>
               </div>
-              <div id="st-panel-${st.id}-hw" style="display:block;max-height:110px;overflow-y:auto;padding-right:4px;font-size:12px;line-height:1.45;">
-                ${hwStatusBadge || '<div style="color:var(--text-muted);font-style:italic;">Активного домашнего задания пока нет</div>'}
+              ${hwProgressBodyHtml}
+            </div>
+
+            <!-- ПОЛОЧКА 4: Учебная полка фиксированной высоты (Текст ДЗ / Свежие ошибки / Словарь) -->
+            <div onclick="event.stopPropagation();" style="background:var(--bg-primary);border:1px solid var(--border-light);border-radius:13px;padding:9px 11px;display:flex;flex-direction:column;gap:7px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;border-bottom:1px solid var(--border-light);padding-bottom:6px;flex-wrap:wrap;">
+                <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
+                  <button type="button" id="st-tab-${st.id}-hw" onclick="${switchTabJs('hw')}" style="${tabBtnStyle(true)}">📌 Текст ДЗ</button>
+                  <button type="button" id="st-tab-${st.id}-err" onclick="${switchTabJs('err')}" style="${tabBtnStyle(false)}">⚠️ Ошибки (${errorsList.length})</button>
+                  <button type="button" id="st-tab-${st.id}-voc" onclick="${switchTabJs('voc')}" style="${tabBtnStyle(false)}">🔤 Словарь (${vocabItems.length})</button>
+                </div>
+                ${tel.feedbackBlocks && tel.feedbackBlocks.length > 0 ? `<span title="Бот уже проверил фото тетрадки и сохранил разбор" style="font-size:10px;padding:2px 6px;border-radius:6px;background:rgba(16,185,129,0.1);color:var(--success);font-weight:700;">💬 Разбор ИИ</span>` : ''}
               </div>
-              <div id="st-panel-${st.id}-err" style="display:none;max-height:110px;overflow-y:auto;padding-right:4px;font-size:11.5px;line-height:1.45;color:var(--text-secondary);">
-                ${errorsList.length > 0 ? errorsList.map(err => `<div style="margin-bottom:4px;">• ${this.escapeHtml(err)}</div>`).join('') : '<div style="color:var(--text-muted);font-style:italic;">Ошибки пока не зафиксированы</div>'}
+
+              <div id="st-panel-${st.id}-hw" class="card-shelf-scroll" style="display:block;height:82px;overflow-y:auto;padding-right:6px;font-size:11.5px;line-height:1.45;color:var(--text-secondary);white-space:pre-line;">${cleanHwText ? this.escapeHtml(cleanHwText) : '<span style="color:var(--text-muted);font-style:italic;">Текст домашнего задания пока не добавлен</span>'}</div>
+
+              <div id="st-panel-${st.id}-err" class="card-shelf-scroll" style="display:none;height:82px;overflow-y:auto;padding-right:6px;font-size:11.5px;line-height:1.45;color:var(--text-secondary);">
+                ${errorsList.length > 0 ? errorsList.map(err => `<div style="margin-bottom:4px;padding-left:8px;border-left:2px solid rgba(245,158,11,0.5);">${this.escapeHtml(err)}</div>`).join('') : '<div style="color:var(--text-muted);font-style:italic;">Активных ошибок нет — всё отработано! 🎉</div>'}
               </div>
-              <div id="st-panel-${st.id}-voc" style="display:none;max-height:110px;overflow-y:auto;padding-right:4px;font-size:11.5px;line-height:1.45;color:var(--text-secondary);">
-                ${vocabPreview ? this.escapeHtml(vocabPreview) : '<div style="color:var(--text-muted);font-style:italic;">Словарь ученика пока пуст</div>'}
+
+              <div id="st-panel-${st.id}-voc" class="card-shelf-scroll" style="display:none;height:82px;overflow-y:auto;padding-right:6px;font-size:11px;line-height:1.45;color:var(--text-secondary);">
+                ${vocabItems.length > 0 ? `<div style="display:flex;flex-wrap:wrap;gap:4px;">${vocabItems.map(w => `<span style="padding:2px 7px;border-radius:6px;background:var(--bg-surface);border:1px solid var(--border-light);">${this.escapeHtml(w)}</span>`).join('')}</div>` : '<div style="color:var(--text-muted);font-style:italic;">Словарь ученика пока пуст</div>'}
               </div>
             </div>
 
-            <!-- 4. Единая аккуратная панель кнопок -->
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding-top:10px;border-top:1px dashed var(--border-light);flex-wrap:wrap;">
+            <!-- ПОЛОЧКА 5: Единая панель действий -->
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding-top:10px;border-top:1px solid var(--border-light);flex-wrap:wrap;">
               <div style="display:flex;gap:5px;flex-wrap:wrap;">
-                <button class="btn btn-secondary btn-xs" onclick="event.stopPropagation(); TutoringPage.openPaymentHistoryModal('${st.id}')" style="padding:4px 8px;font-size:11px;color:var(--success);border-color:rgba(16,185,129,0.3);background:rgba(16,185,129,0.05);">💳 Оплаты</button>
-                ${unpaidCount > 0 ? `<button class="btn btn-secondary btn-xs" onclick="event.stopPropagation(); TutoringPage.payAllDebts('${st.id}', ${unpaidCount}, ${st.price}, '${this.escapeHtml(st.name)}')" style="padding:4px 8px;font-size:11px;color:var(--danger);border-color:rgba(239,68,68,0.28);background:rgba(239,68,68,0.06);">💰 Оплатить долг</button>` : ''}
-                <button class="btn btn-secondary btn-xs" onclick="event.stopPropagation(); TutoringPage.copyStudentBotInvite('${st.id}')" style="padding:4px 8px;font-size:11px;color:${hasTg ? 'var(--success)' : '#3b82f6'};">${hasTg ? '🟢 ТГ-бот' : '🔗 ТГ ученика'}</button>
-                <button class="btn btn-secondary btn-xs" onclick="event.stopPropagation(); TutoringPage.copyParentBotInvite('${st.id}')" style="padding:4px 8px;font-size:11px;color:${hasParentTg ? 'var(--success)' : '#8b5cf6'};">${hasParentTg ? '🟢 Родитель' : '👨‍👩‍👧 Родителю'}</button>
+                <button class="btn btn-secondary btn-xs" onclick="event.stopPropagation(); TutoringPage.openPaymentHistoryModal('${st.id}')" style="padding:4px 9px;font-size:11px;font-weight:600;color:var(--success);border-color:rgba(16,185,129,0.3);background:rgba(16,185,129,0.06);">💳 Оплаты</button>
+                ${unpaidCount > 0 ? `<button class="btn btn-secondary btn-xs" onclick="event.stopPropagation(); TutoringPage.payAllDebts('${st.id}', ${unpaidCount}, ${st.price}, '${this.escapeHtml(st.name)}')" style="padding:4px 9px;font-size:11px;font-weight:600;color:var(--danger);border-color:rgba(239,68,68,0.3);background:rgba(239,68,68,0.07);">💰 Закрыть долг</button>` : ''}
+                <button class="btn btn-secondary btn-xs" onclick="event.stopPropagation(); TutoringPage.copyStudentBotInvite('${st.id}')" title="Скопировать ссылку ученика в ТГ-бот" style="padding:4px 8px;font-size:11px;color:${hasTg ? 'var(--success)' : '#3b82f6'};">${hasTg ? '🟢 ТГ уч.' : '🔗 ТГ уч.'}</button>
+                <button class="btn btn-secondary btn-xs" onclick="event.stopPropagation(); TutoringPage.copyParentBotInvite('${st.id}')" title="Скопировать ссылку для родителей в ТГ-бот" style="padding:4px 8px;font-size:11px;color:${hasParentTg ? 'var(--success)' : '#8b5cf6'};">${hasParentTg ? '🟢 Род.' : '👨‍👩‍👧 Род.'}</button>
               </div>
               <div style="display:flex;gap:5px;flex-wrap:wrap;">
-                <button class="btn btn-secondary btn-xs" onclick="event.stopPropagation(); TutoringPage.sendHwToStudentTelegram('${st.id}')" style="padding:4px 8px;font-size:11px;">📨 ДЗ в ТГ</button>
-                <button class="btn btn-secondary btn-xs" onclick="event.stopPropagation(); TutoringPage.launchPerplexity('${st.id}')" style="padding:4px 8px;font-size:11px;color:#0d9488;border-color:rgba(13,148,136,0.3);background:rgba(13,148,136,0.06);">🔮 Perplexity</button>
+                <button class="btn btn-secondary btn-xs" onclick="event.stopPropagation(); TutoringPage.launchPerplexity('${st.id}')" style="padding:4px 8px;font-size:11px;font-weight:600;color:#0d9488;border-color:rgba(13,148,136,0.3);background:rgba(13,148,136,0.06);">🔮 Perplexity</button>
                 <button class="btn btn-secondary btn-xs" onclick="event.stopPropagation(); TutoringPage.generateMonthlyReport('${st.id}')" style="padding:4px 8px;font-size:11px;">📊 Отчёт</button>
-                <button class="btn btn-primary btn-xs" onclick="event.stopPropagation(); TutoringPage.openLessonModal(null, '${st.id}')" style="padding:4px 9px;font-size:11px;">+ Урок</button>
+                <button class="btn btn-secondary btn-xs" onclick="event.stopPropagation(); TutoringPage.sendHwToStudentTelegram('${st.id}')" style="padding:4px 9px;font-size:11px;font-weight:600;">📨 ДЗ в ТГ</button>
+                <button class="btn btn-primary btn-xs" onclick="event.stopPropagation(); TutoringPage.openLessonModal(null, '${st.id}')" style="padding:4px 10px;font-size:11px;font-weight:700;">+ Урок</button>
               </div>
             </div>
           </div>
@@ -2370,20 +2496,42 @@ const TutoringPage = {
     const hw = rawHw || '';
     const isGroup = (studentName || '').toLowerCase().includes('арина') && (studentName || '').toLowerCase().includes('матвей');
     const isChecked = hw.includes('[ДЗ_ПРОВЕРЕНО]');
-    const arinaDone = hw.includes('[ФОТО_ДЗ_СДАНО_АРИНА]') || hw.includes('[ДЗ_СДАНО_АРИНА]') || hw.includes('[ДЗ_ПРОВЕРЕНО_АРИНА]') || isChecked;
-    const matveyDone = hw.includes('[ФОТО_ДЗ_СДАНО_МАТВЕЙ]') || hw.includes('[ДЗ_СДАНО_МАТВЕЙ]') || hw.includes('[ДЗ_ПРОВЕРЕНО_МАТВЕЙ]') || isChecked;
-    const hasPhoto = isGroup ? (arinaDone && matveyDone) : hw.includes('[ФОТО_ДЗ_СДАНО]');
-    const isDone = isGroup ? (arinaDone && matveyDone) : hw.includes('[ДЗ_СДАНО]');
+
+    const arinaPhoto = hw.includes('[ФОТО_ДЗ_СДАНО_АРИНА]') || hw.includes('[ФОТО_ДЗ_СДАНО]') || hw.includes('[ДЗ_ПРОВЕРЕНО_АРИНА]') || isChecked;
+    const matveyPhoto = hw.includes('[ФОТО_ДЗ_СДАНО_МАТВЕЙ]') || hw.includes('[ФОТО_ДЗ_СДАНО]') || hw.includes('[ДЗ_ПРОВЕРЕНО_МАТВЕЙ]') || isChecked;
+    const arinaSubmitted = hw.includes('[ДЗ_СДАНО_АРИНА]') || hw.includes('[ДЗ_ПРОВЕРЕНО_АРИНА]') || hw.includes('[ДЗ_СДАНО]') || isChecked;
+    const matveySubmitted = hw.includes('[ДЗ_СДАНО_МАТВЕЙ]') || hw.includes('[ДЗ_ПРОВЕРЕНО_МАТВЕЙ]') || hw.includes('[ДЗ_СДАНО]') || isChecked;
+
+    const arinaDone = arinaPhoto || arinaSubmitted;
+    const matveyDone = matveyPhoto || matveySubmitted;
+    const hasPhoto = isGroup ? (arinaPhoto && matveyPhoto) : (hw.includes('[ФОТО_ДЗ_СДАНО]') || isChecked);
+    const isDone = isGroup ? (arinaDone && matveyDone) : (hw.includes('[ДЗ_СДАНО]') || isChecked);
 
     const arinaM = hw.match(/\[ПРОГРЕСС_АРИНА:(\d+)%\]/);
     const matveyM = hw.match(/\[ПРОГРЕСС_МАТВЕЙ:(\d+)%\]/);
-    const arinaPct = arinaM ? parseInt(arinaM[1], 10) : (arinaDone ? 100 : 0);
-    const matveyPct = matveyM ? parseInt(matveyM[1], 10) : (matveyDone ? 100 : 0);
+    const arinaPct = isChecked ? 100 : (arinaM ? Math.min(100, parseInt(arinaM[1], 10)) : (arinaDone ? 100 : 0));
+    const matveyPct = isChecked ? 100 : (matveyM ? Math.min(100, parseInt(matveyM[1], 10)) : (matveyDone ? 100 : 0));
 
     const pctMatch = hw.match(/\[ПРОГРЕСС_ДЗ:(\d+)%\]/);
-    const pct = pctMatch
-      ? parseInt(pctMatch[1], 10)
-      : (isChecked || isDone || hasPhoto ? 100 : (isGroup ? Math.round((arinaPct + matveyPct) / 2) : 0));
+    const pct = isChecked
+      ? 100
+      : (pctMatch
+          ? Math.min(100, parseInt(pctMatch[1], 10))
+          : (isDone || hasPhoto ? 100 : (isGroup ? Math.round((arinaPct + matveyPct) / 2) : 0)));
+
+    // Оценка интерактивной части в боте (Слова +20%, Правило +20%, Тест +20% = макс. 60%)
+    const calcBotInteractivePct = (totalPct, photoFlag, checkedFlag) => {
+      if (checkedFlag) return 60;
+      if (!photoFlag) return Math.min(60, Math.max(0, totalPct));
+      if (totalPct >= 100) return 60;
+      if (totalPct >= 95) return 40;
+      if (totalPct > 75) return Math.min(60, totalPct - 55);
+      return 20;
+    };
+    const botPct = calcBotInteractivePct(pct, hasPhoto, isChecked);
+    const botStepsCount = Math.min(3, Math.round(botPct / 20));
+    const hasCards = hw.includes('[КАРТОЧКИ_ДЗ]');
+    const wasDispatched = hw.includes('[ОТПРАВИТЬ_В_ТГ]') || pct > 0 || hasPhoto || isDone || isChecked || arinaPct > 0 || matveyPct > 0;
 
     const feedbackBlocks = [];
     const fbRegex = /\[ОС_ПО_ФОТО_([A-ZА-Я0-9_]+)\]:\s*([\s\S]*?)\[\/ОС_ПО_ФОТО_\1\]/gi;
@@ -2401,6 +2549,14 @@ const TutoringPage = {
       isDone,
       hasPhoto,
       pct,
+      botPct,
+      botStepsCount,
+      hasCards,
+      wasDispatched,
+      arinaPhoto,
+      matveyPhoto,
+      arinaSubmitted,
+      matveySubmitted,
       arinaDone,
       matveyDone,
       arinaPct,

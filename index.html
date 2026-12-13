@@ -10,7 +10,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles/modals.css" />
   <link rel="stylesheet" href="styles/bento.css" />
-  <link rel="stylesheet" href="styles/main.css?v=3" />
+  <link rel="stylesheet" href="styles/main.css?v=4" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚀</text></svg>" />
   
   <!-- PWA Manifest & Meta Tags -->
@@ -322,7 +322,7 @@
   <script src="js/pages/calendar.js?v=6"></script>
   <script src="js/pages/habits.js?v=18"></script>
   <script src="js/pages/goals.js"></script>
-  <script src="js/pages/tutoring.js?v=64"></script>
+  <script src="js/pages/tutoring.js?v=65"></script>
   <script src="js/pages/knowledge.js?v=18"></script>
   <script src="js/pages/chat.js"></script>
   
@@ -347,7 +347,7 @@
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
         if (window.caches) { caches.keys().then(ks => ks.forEach(k => caches.delete(k))); }
-        navigator.serviceWorker.register('./sw.js?v=30').then(registration => { registration.update();
+        navigator.serviceWorker.register('./sw.js?v=32').then(registration => { registration.update();
           console.log('ServiceWorker registration successful');
         }).catch(err => {
           console.log('ServiceWorker registration failed: ', err);
