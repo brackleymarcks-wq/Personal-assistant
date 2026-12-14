@@ -1115,8 +1115,7 @@ const TutoringPage = {
                 <div style="min-width:0;flex:1;">
                   <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                     <span style="font-weight:800;font-size:16px;color:var(--text-primary);letter-spacing:-0.01em;">${this.escapeHtml(st.name)}</span>
-                    <span title="Ударный режим (сданных ДЗ подряд без пропусков)" style="font-size:11px;padding:2px 7px;border-radius:8px;background:rgba(249,115,22,0.12);color:#ea580c;font-weight:700;border:1px solid rgba(249,115,22,0.25);white-space:nowrap;">🔥 ${dossier.streak || 0}</span>
-                    <span title="Щиты заморозки стрика" style="font-size:11px;padding:2px 7px;border-radius:8px;background:rgba(59,130,246,0.12);color:#2563eb;font-weight:700;border:1px solid rgba(59,130,246,0.25);white-space:nowrap;">🛡️ ${dossier.shields ?? 1}/3</span>
+                    ${this.renderStudentStreakBadgesHtml(st, dossier)}
                   </div>
                   <div style="font-size:12px;color:var(--text-secondary);margin-top:3px;display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
                     <span style="font-weight:600;color:var(--text-primary);opacity:0.85;">${this.escapeHtml(st.grade || 'Уровень не указан')}</span>
@@ -1426,7 +1425,8 @@ const TutoringPage = {
       document.getElementById('st-parent-tg-user')?.value?.trim() || freshDoss.parentTgUser || '',
       freshDoss.lastActive || (id ? this.parseStudentDossier(this.students.find(s => s.id === id)).lastActive : ''),
       typeof freshDoss.shields === 'number' ? freshDoss.shields : 1,
-      freshDoss.parentName || ''
+      freshDoss.parentName || '',
+      freshDoss.childStreaks || ''
     );
     if (false) {
     const notes = document.getElementById('st-notes').value.trim();
@@ -2248,7 +2248,8 @@ const TutoringPage = {
               dossier.parentTgUser,
               dossier.lastActive,
               dossier.shields,
-              dossier.parentName
+              dossier.parentName,
+              dossier.childStreaks
             );
             await DB.updateStudent(stObj.id, { schedule: newSched });
             stObj.schedule = newSched;
@@ -2386,12 +2387,12 @@ const TutoringPage = {
   },
   parseStudentDossier(st) {
     const raw = st?.schedule || '';
-    const tagRe = /(?:^|\\n|\n)\[(ЗАМЕТКИ|ИНТЕРЕСЫ|ОШИБКИ|СЛОВАРЬ|PERPLEXITY|УЧЕБНИК|TG_ID|TG_USER|PARENT_TG_ID|PARENT_TG_USER|PARENT_NAME|СТРИК|ЩИТЫ_СТРИКА|LAST_ACTIVE)\]:/;
+    const tagRe = /(?:^|\\n|\n)\[(ЗАМЕТКИ|ИНТЕРЕСЫ|ОШИБКИ|СЛОВАРЬ|PERPLEXITY|УЧЕБНИК|TG_ID|TG_USER|PARENT_TG_ID|PARENT_TG_USER|PARENT_NAME|СТРИК|ЩИТЫ_СТРИКА|СТРИК_ДЕТИ|LAST_ACTIVE)\]:/;
     const getSec = (tag) => {
       const idx = raw.indexOf(tag);
       if (idx === -1) return '';
       const rest = raw.slice(idx + tag.length);
-      const nextIdx = rest.search(/(?:\\n|\n)\[(ЗАМЕТКИ|ИНТЕРЕСЫ|ОШИБКИ|СЛОВАРЬ|PERPLEXITY|УЧЕБНИК|TG_ID|TG_USER|PARENT_TG_ID|PARENT_TG_USER|PARENT_NAME|СТРИК|ЩИТЫ_СТРИКА|LAST_ACTIVE)\]:/);
+      const nextIdx = rest.search(/(?:\\n|\n)\[(ЗАМЕТКИ|ИНТЕРЕСЫ|ОШИБКИ|СЛОВАРЬ|PERPLEXITY|УЧЕБНИК|TG_ID|TG_USER|PARENT_TG_ID|PARENT_TG_USER|PARENT_NAME|СТРИК|ЩИТЫ_СТРИКА|СТРИК_ДЕТИ|LAST_ACTIVE)\]:/);
       return (nextIdx === -1 ? rest : rest.slice(0, nextIdx)).replace(/^\\n|^\n/, '').trim();
     };
     const firstTagIdx = raw.search(tagRe);
@@ -2407,6 +2408,7 @@ const TutoringPage = {
       parentName: getSec('[PARENT_NAME]:'),
       streak: parseInt(getSec('[СТРИК]:') || '0', 10) || 0,
       shields: Number.isNaN(parsedShields) ? 1 : Math.max(0, Math.min(3, parsedShields)),
+      childStreaks: getSec('[СТРИК_ДЕТИ]:'),
       lastActive: getSec('[LAST_ACTIVE]:'),
       perplexity: getSec('[PERPLEXITY]:'),
       unit: getSec('[УЧЕБНИК]:'),
@@ -2417,15 +2419,51 @@ const TutoringPage = {
     };
   },
 
-  serializeStudentDossier(schedule, interests, errors, vocab, notes, perplexity = '', unit = '', tgId = '', tgUser = '', streak = 0, parentTgId = '', parentTgUser = '', lastActive = '', shields = 1, parentName = '') {
+  parseChildStreaksMap(rawStr, fallbackStreak = 0, fallbackShields = 1) {
+    const map = {
+      АРИНА: { streak: fallbackStreak, shields: fallbackShields },
+      МАТВЕЙ: { streak: fallbackStreak, shields: fallbackShields }
+    };
+    if (!rawStr) return map;
+    for (const part of String(rawStr).split(',')) {
+      const m = part.trim().match(/^(АРИНА|МАТВЕЙ)\s*=\s*(\d+)(?::(\d+))?$/i);
+      if (m) {
+        const k = m[1].toUpperCase();
+        map[k] = {
+          streak: parseInt(m[2], 10) || 0,
+          shields: m[3] !== undefined ? Math.max(0, Math.min(3, parseInt(m[3], 10) || 0)) : fallbackShields
+        };
+      }
+    }
+    return map;
+  },
+
+  renderStudentStreakBadgesHtml(st, dossier) {
+    const d = dossier || this.parseStudentDossier(st);
+    const isGroup = /арина/i.test(st?.name || '') && /матвей/i.test(st?.name || '');
+    if (isGroup) {
+      const cMap = this.parseChildStreaksMap(d.childStreaks, d.streak || 0, d.shields ?? 1);
+      return `
+        <span title="Арина: ${cMap.АРИНА.streak} сданных ДЗ подряд • Щиты: ${cMap.АРИНА.shields}/3" style="font-size:11px;padding:2px 7px;border-radius:8px;background:rgba(249,115,22,0.12);color:#ea580c;font-weight:700;border:1px solid rgba(249,115,22,0.25);white-space:nowrap;">👧🔥 ${cMap.АРИНА.streak} <span style="color:#2563eb;font-weight:600;">🛡️${cMap.АРИНА.shields}/3</span></span>
+        <span title="Матвей: ${cMap.МАТВЕЙ.streak} сданных ДЗ подряд • Щиты: ${cMap.МАТВЕЙ.shields}/3" style="font-size:11px;padding:2px 7px;border-radius:8px;background:rgba(249,115,22,0.12);color:#ea580c;font-weight:700;border:1px solid rgba(249,115,22,0.25);white-space:nowrap;">👦🔥 ${cMap.МАТВЕЙ.streak} <span style="color:#2563eb;font-weight:600;">🛡️${cMap.МАТВЕЙ.shields}/3</span></span>
+      `;
+    }
+    return `
+      <span title="Ударный режим (сданных ДЗ подряд без пропусков)" style="font-size:11px;padding:2px 7px;border-radius:8px;background:rgba(249,115,22,0.12);color:#ea580c;font-weight:700;border:1px solid rgba(249,115,22,0.25);white-space:nowrap;">🔥 ${d.streak || 0}</span>
+      <span title="Щиты заморозки стрика (спасают при пропуске 1 ДЗ)" style="font-size:11px;padding:2px 7px;border-radius:8px;background:rgba(59,130,246,0.12);color:#2563eb;font-weight:700;border:1px solid rgba(59,130,246,0.25);white-space:nowrap;">🛡️ ${d.shields ?? 1}/3</span>
+    `;
+  },
+
+  serializeStudentDossier(schedule, interests, errors, vocab, notes, perplexity = '', unit = '', tgId = '', tgUser = '', streak = 0, parentTgId = '', parentTgUser = '', lastActive = '', shields = 1, parentName = '', childStreaks = '') {
     let out = schedule || '';
     if (tgId) out += `\\n[TG_ID]:\\n${tgId}`;
     if (tgUser) out += `\\n[TG_USER]:\\n${tgUser}`;
     if (parentTgId) out += `\\n[PARENT_TG_ID]:\\n${parentTgId}`;
     if (parentTgUser) out += `\\n[PARENT_TG_USER]:\\n${parentTgUser}`;
     if (parentName) out += `\\n[PARENT_NAME]:\\n${parentName}`;
-    if (streak) out += `\\n[СТРИК]:\\n${streak}`;
+    if (streak !== undefined && streak !== null) out += `\\n[СТРИК]:\\n${streak}`;
     if (typeof shields === 'number') out += `\\n[ЩИТЫ_СТРИКА]:\\n${shields}`;
+    if (childStreaks) out += `\\n[СТРИК_ДЕТИ]:\\n${childStreaks}`;
     if (lastActive) out += `\\n[LAST_ACTIVE]:\\n${lastActive}`;
     if (perplexity) out += `\\n[PERPLEXITY]:\\n${perplexity}`;
     if (unit) out += `\\n[УЧЕБНИК]:\\n${unit}`;
@@ -2515,21 +2553,126 @@ const TutoringPage = {
 
     if (hwClean && hwClean.trim()) {
       const hasPhoto = /фото|тетрад/i.test(hwClean);
-      lines.push(`📌 *Домашнее задание:* короткая практика на 10–15 минут (повторение ключевых слов в боте${hasPhoto ? ' и небольшое письменное задание в тетради с фотоотчётом' : ''}).`);
+      lines.push(`📌 *Новое домашнее задание:* короткая практика на 10–15 минут (повторение ключевых слов в боте${hasPhoto ? ' и небольшое письменное задание в тетради с фотоотчётом' : ''}).`);
     }
 
-    if ((d.streak || 0) > 0) {
-      lines.push(`🔥 *Серия активности в тренажёре:* ${d.streak} подряд!`);
+    const hwBreakdownBlock = this.buildParentLessonHwReportBlock(st, ls);
+    if (hwBreakdownBlock) {
+      lines.push('', hwBreakdownBlock);
+    }
+
+    const isGroup = /арина/i.test(st?.name || '') && /матвей/i.test(st?.name || '');
+    if (isGroup) {
+      const cMap = this.parseChildStreaksMap(d.childStreaks, d.streak || 0, d.shields ?? 1);
+      lines.push(`🔥 *Серия сданных ДЗ подряд:* 👧 Арина — *${cMap.АРИНА.streak}* (🛡️ ${cMap.АРИНА.shields}/3) | 👦 Матвей — *${cMap.МАТВЕЙ.streak}* (🛡️ ${cMap.МАТВЕЙ.shields}/3)`);
+    } else {
+      lines.push(`🔥 *Серия сданных ДЗ подряд:* *${d.streak || 0}* (защита: 🛡️ ${d.shields ?? 1}/3)`);
     }
 
     lines.push('', 'Спасибо за поддержку! 🌟');
     return lines.join('\n');
   },
 
+  buildSingleActorDoneAndLeftFromHw(rawHw, tagKey = '', totalPct = 0, hasPhoto = false, isChecked = false, isAccepted = false) {
+    const hw = rawHw || '';
+    const stepsTag = `ШАГИ_${tagKey || 'ДЗ'}`;
+    const stepsMatch = hw.match(new RegExp(`\\[${stepsTag}:([A-Z,]+)\\]`));
+    let w = false, g = false, q = false, p = !!hasPhoto || !!isChecked;
+    if (isChecked) {
+      w = true; g = true; q = true; p = true;
+    } else if (stepsMatch && stepsMatch[1]) {
+      const codes = stepsMatch[1].split(',');
+      w = codes.includes('W');
+      g = codes.includes('G');
+      q = codes.includes('Q');
+      if (codes.includes('P')) p = true;
+    } else {
+      const botRem = p
+        ? (totalPct >= 100 ? 60 : (totalPct >= 95 ? 40 : ((totalPct >= 75 && isAccepted) || totalPct > 55 ? 20 : 0)))
+        : Math.min(60, Math.max(0, totalPct));
+      if (botRem >= 20) w = true;
+      if (botRem >= 40) g = true;
+      if (botRem >= 60) q = true;
+    }
+    const done = [];
+    const left = [];
+    if (p) done.push('📸 письменное ДЗ в тетради (проверено)');
+    else left.push('📸 письменное ДЗ в тетради (нет фото)');
+    if (w) done.push('🔤 слова урока');
+    else left.push('🔤 слова урока');
+    if (g) done.push('📖 разбор правила');
+    else left.push('📖 разбор правила');
+    if (q) done.push('📝 мини-тест');
+    else left.push('📝 мини-тест');
+    return {
+      doneStr: done.length > 0 ? done.join(', ') : 'пока не приступал(а)',
+      leftStr: left.length > 0 ? left.join(', ') : 'всё выполнено на 100%!'
+    };
+  },
+
+  buildParentLessonHwReportBlock(st, currentLesson = null) {
+    if (!st) return '';
+    const hasAssignedHw = (l) => {
+      if (!l || !l.homework) return false;
+      const raw = l.homework || '';
+      return this.cleanHomeworkText(raw).length > 10 || raw.includes('[КАРТОЧКИ_ДЗ]') || raw.includes('[ФОТО_ДЗ_СДАНО') || raw.includes('[ДЗ_СДАНО') || raw.includes('[ДЗ_ПРОВЕРЕНО');
+    };
+
+    let targetLs = null;
+    let label = 'Как выполнено прошлое ДЗ к уроку';
+    if (currentLesson && hasAssignedHw(currentLesson)) {
+      const curTel = this.parseHomeworkBotTelemetry(currentLesson.homework || '', st.name);
+      if (curTel.pct > 0 || curTel.hasPhoto || curTel.isDone || curTel.isChecked || curTel.arinaPct > 0 || curTel.matveyPct > 0) {
+        targetLs = currentLesson;
+        label = 'Выполнение ДЗ по уроку';
+      }
+    }
+    if (!targetLs) {
+      const curTime = currentLesson?.date ? new Date(currentLesson.date).getTime() : Date.now();
+      const prevCandidates = (this.lessons || [])
+        .filter(l => l.student_id === st.id && l.status === 'Проведен' && (!currentLesson?.id || String(l.id) !== String(currentLesson.id)) && (curTime - new Date(l.date).getTime() >= 6 * 3600 * 1000) && hasAssignedHw(l))
+        .sort((a, b) => new Date(b.date) - new Date(a.date));
+      targetLs = prevCandidates[0] || null;
+    }
+    if (!targetLs) return '';
+
+    const raw = targetLs.homework || '';
+    const tel = this.parseHomeworkBotTelemetry(raw, st.name);
+    const dStr = targetLs.date
+      ? new Date(targetLs.date).toLocaleDateString('ru-RU', { timeZone: 'Europe/Minsk', day: 'numeric', month: 'long' })
+      : '';
+    const topicShort = ((targetLs.topic || 'Урок').replace(/_+/g, ' ').replace(/\s+/g, ' ').trim()).slice(0, 55);
+    const ctxStr = dStr ? ` (${dStr} — «${topicShort}»)` : ` («${topicShort}»)`;
+
+    if (tel.isGroup) {
+      const aFmt = this.buildSingleActorDoneAndLeftFromHw(raw, 'АРИНА', tel.arinaPct, tel.arinaPhoto, tel.isChecked, tel.arinaSubmitted);
+      const mFmt = this.buildSingleActorDoneAndLeftFromHw(raw, 'МАТВЕЙ', tel.matveyPct, tel.matveyPhoto, tel.isChecked, tel.matveySubmitted);
+      const aBadge = (tel.arinaPhoto && tel.arinaPct >= 75) || tel.arinaSubmitted ? '✅ сдано' : (tel.arinaPct > 0 ? '⏳ частично' : '❌ не сдано');
+      const mBadge = (tel.matveyPhoto && tel.matveyPct >= 75) || tel.matveySubmitted ? '✅ сдано' : (tel.matveyPct > 0 ? '⏳ частично' : '❌ не сдано');
+      return (
+        `📊 *${label}${ctxStr} — общий прогресс ${tel.pct}%:*\n` +
+        `• *👧 Арина — ${tel.arinaPct}% (${aBadge}):*\n` +
+        `   ✅ Сделано: ${aFmt.doneStr}\n` +
+        `   ⏳ Не сделано: ${aFmt.leftStr}\n` +
+        `• *👦 Матвей — ${tel.matveyPct}% (${mBadge}):*\n` +
+        `   ✅ Сделано: ${mFmt.doneStr}\n` +
+        `   ⏳ Не сделано: ${mFmt.leftStr}`
+      );
+    }
+
+    const fmt = this.buildSingleActorDoneAndLeftFromHw(raw, '', tel.pct, tel.hasPhoto, tel.isChecked, tel.isDone);
+    const badge = (tel.hasPhoto && tel.pct >= 75) || tel.isDone || tel.isChecked ? '✅ сдано полностью' : (tel.pct > 0 ? '⚠️ выполнено частично' : '❌ не выполнено');
+    return (
+      `📊 *${label}${ctxStr}: ${tel.pct}% (${badge})*\n` +
+      `• *Что сделано:* ${fmt.doneStr}\n` +
+      `• *Что не сделано:* ${fmt.leftStr}`
+    );
+  },
+
   extractPreservedBotTags(rawHw) {
     if (!rawHw) return { prefixTags: [], suffixBlocks: [] };
     const prefixTags = [];
-    const singleRegex = /\[(ДЗ_ПРОВЕРЕНО[A-ZА-Я0-9_]*|ДЗ_СДАНО[A-ZА-Я0-9_]*|ФОТО_ДЗ_СДАНО[A-ZА-Я0-9_]*|ФОТО_ФАЙЛ[A-ZА-Я0-9_]*:[^\]]+|ПРОГРЕСС[A-ZА-Я0-9_]*:[^\]]+|НАПОМИНАНИЕ_ДЗ_ДАТА:[^\]]+|ЦЕНА_УРОКА:[^\]]+)\]/gi;
+    const singleRegex = /\[(ДЗ_ПРОВЕРЕНО[A-ZА-Я0-9_]*|ДЗ_СДАНО[A-ZА-Я0-9_]*|ФОТО_ДЗ_СДАНО[A-ZА-Я0-9_]*|ФОТО_ФАЙЛ[A-ZА-Я0-9_]*:[^\]]+|ПРОГРЕСС[A-ZА-Я0-9_]*:[^\]]+|ШАГИ[A-ZА-Я0-9_]*:[^\]]+|СТРИК_УРОК[A-ZА-Я0-9_]*:[^\]]+|НАПОМИНАНИЕ_ДЗ_ДАТА:[^\]]+|ЦЕНА_УРОКА:[^\]]+)\]/gi;
     let m;
     while ((m = singleRegex.exec(rawHw)) !== null) {
       if (!prefixTags.includes(m[0])) prefixTags.push(m[0]);
@@ -2571,15 +2714,25 @@ const TutoringPage = {
           : (isDone || hasPhoto ? 100 : (isGroup ? Math.round((arinaPct + matveyPct) / 2) : 0)));
 
     // Оценка интерактивной части в боте (Слова +20%, Правило +20%, Тест +20% = макс. 60%)
-    const calcBotInteractivePct = (totalPct, photoFlag, checkedFlag) => {
+    const calcBotInteractivePct = (totalPct, photoFlag, checkedFlag, acceptedFlag = false, stepsTagStr = '') => {
       if (checkedFlag) return 60;
+      if (stepsTagStr) {
+        const codes = stepsTagStr.split(',');
+        let sPct = 0;
+        if (codes.includes('W')) sPct += 20;
+        if (codes.includes('G')) sPct += 20;
+        if (codes.includes('Q')) sPct += 20;
+        return sPct;
+      }
       if (!photoFlag) return Math.min(60, Math.max(0, totalPct));
       if (totalPct >= 100) return 60;
       if (totalPct >= 95) return 40;
-      if (totalPct > 75) return Math.min(60, totalPct - 55);
-      return 20;
+      if (totalPct > 55) return Math.min(60, Math.max(20, totalPct - 55));
+      if (totalPct === 55) return 0;
+      return acceptedFlag ? 20 : 0;
     };
-    const botPct = calcBotInteractivePct(pct, hasPhoto, isChecked);
+    const stepsMatchMain = hw.match(/\[ШАГИ_ДЗ:([A-Z,]+)\]/);
+    const botPct = calcBotInteractivePct(pct, hasPhoto, isChecked, isDone, stepsMatchMain ? stepsMatchMain[1] : '');
     const botStepsCount = Math.min(3, Math.round(botPct / 20));
     const hasCards = hw.includes('[КАРТОЧКИ_ДЗ]');
     const wasDispatched = hw.includes('[ОТПРАВИТЬ_В_ТГ]') || pct > 0 || hasPhoto || isDone || isChecked || arinaPct > 0 || matveyPct > 0;
@@ -3079,7 +3232,8 @@ const TutoringPage = {
       dossier.parentTgUser,
       dossier.lastActive,
       dossier.shields,
-      dossier.parentName
+      dossier.parentName,
+      dossier.childStreaks
     );
     await DB.updateStudent(st.id, { schedule: newSched });
     st.schedule = newSched;
@@ -3384,7 +3538,7 @@ const TutoringPage = {
       if (parsed.new_vocab) {
         const dossier = this.parseStudentDossier(st);
         const existingVocab = dossier.vocab ? `${dossier.vocab}, ${parsed.new_vocab}` : parsed.new_vocab;
-        const newSchedule = this.serializeStudentDossier(dossier.schedule, dossier.interests, dossier.errors, existingVocab, dossier.notes, dossier.perplexity, dossier.unit, dossier.tgId, dossier.tgUser, dossier.streak, dossier.parentTgId, dossier.parentTgUser, dossier.lastActive, dossier.shields, dossier.parentName);
+        const newSchedule = this.serializeStudentDossier(dossier.schedule, dossier.interests, dossier.errors, existingVocab, dossier.notes, dossier.perplexity, dossier.unit, dossier.tgId, dossier.tgUser, dossier.streak, dossier.parentTgId, dossier.parentTgUser, dossier.lastActive, dossier.shields, dossier.parentName, dossier.childStreaks);
         await DB.updateStudent(st.id, { schedule: newSchedule });
         st.schedule = newSchedule;
       }
@@ -3909,7 +4063,7 @@ const TutoringPage = {
             const parsed = await Gemini.parsePerplexityLesson(scenarioText, st.name);
             if (parsed.new_vocab) {
               const updatedVocab = dossier.vocab ? `${dossier.vocab}, ${parsed.new_vocab}` : parsed.new_vocab;
-              const newSched = this.serializeStudentDossier(dossier.schedule, dossier.interests, dossier.errors, updatedVocab, dossier.notes, dossier.perplexity, dossier.unit, dossier.tgId, dossier.tgUser, dossier.streak, dossier.parentTgId, dossier.parentTgUser, dossier.lastActive, dossier.shields, dossier.parentName);
+              const newSched = this.serializeStudentDossier(dossier.schedule, dossier.interests, dossier.errors, updatedVocab, dossier.notes, dossier.perplexity, dossier.unit, dossier.tgId, dossier.tgUser, dossier.streak, dossier.parentTgId, dossier.parentTgUser, dossier.lastActive, dossier.shields, dossier.parentName, dossier.childStreaks);
               await DB.updateStudent(st.id, { schedule: newSched });
             }
           } catch(e) {}
@@ -4049,7 +4203,11 @@ const TutoringPage = {
           const topic = currentTopicText || ls?.topic || 'Английский язык';
           const hwClean = this.cleanHomeworkText(currentHwText || ls?.homework || '');
           const parentName = this.getParentDisplayName(st, dossier);
-          const newRep = await Gemini.generateTutoringAI('parent_msg', { name: st.name, grade: st.grade, parentName, ...dossier }, { topic, homework: hwClean }, ls);
+          const hwReportBlock = this.buildParentLessonHwReportBlock(st, ls);
+          let newRep = await Gemini.generateTutoringAI('parent_msg', { name: st.name, grade: st.grade, parentName, hwReportBlock, ...dossier }, { topic, homework: hwClean }, ls);
+          if (hwReportBlock && !/Что сделано:|Сделано:/i.test(newRep)) {
+            newRep = newRep.replace(/\n*Спасибо за поддержку!.*$/is, '').trim() + `\n\n${hwReportBlock}\n\nСпасибо за поддержку! 🌟`;
+          }
           textarea.value = newRep;
           updateReportPreview();
           UI.toast('Отчёт сгенерирован!', 'success');
@@ -5414,7 +5572,8 @@ const TutoringPage = {
           dossier.parentTgUser,
           dossier.lastActive,
           dossier.shields,
-          dossier.parentName
+          dossier.parentName,
+          dossier.childStreaks
         );
         await DB.updateStudent(st.id, { schedule: newSched });
         st.schedule = newSched;
@@ -5548,7 +5707,7 @@ const TutoringPage = {
             dossier.schedule, dossier.interests, dossier.errors, updatedVocab,
             dossier.notes, dossier.perplexity, dossier.unit, dossier.tgId,
             dossier.tgUser, dossier.streak, dossier.parentTgId, dossier.parentTgUser,
-            dossier.lastActive, dossier.shields, dossier.parentName
+            dossier.lastActive, dossier.shields, dossier.parentName, dossier.childStreaks
           );
           await DB.updateStudent(st.id, { schedule: newSched });
           st.schedule = newSched;

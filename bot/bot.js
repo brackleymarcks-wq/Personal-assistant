@@ -839,12 +839,12 @@ async function completeTask(taskId) {
 // ============================================
 function parseStudentDossierBot(st) {
   const raw = st?.schedule || '';
-  const TAG_PATTERN = /(?:^|\\n|\n)\[(ЗАМЕТКИ|ИНТЕРЕСЫ|ОШИБКИ|СЛОВАРЬ|PERPLEXITY|УЧЕБНИК|TG_ID|TG_USER|PARENT_TG_ID|PARENT_TG_USER|PARENT_NAME|СТРИК|ЩИТЫ_СТРИКА|LAST_ACTIVE)\]:/;
+  const TAG_PATTERN = /(?:^|\\n|\n)\[(ЗАМЕТКИ|ИНТЕРЕСЫ|ОШИБКИ|СЛОВАРЬ|PERPLEXITY|УЧЕБНИК|TG_ID|TG_USER|PARENT_TG_ID|PARENT_TG_USER|PARENT_NAME|СТРИК|ЩИТЫ_СТРИКА|СТРИК_ДЕТИ|LAST_ACTIVE)\]:/;
   const getSec = (tag) => {
     const idx = raw.indexOf(tag);
     if (idx === -1) return '';
     const rest = raw.slice(idx + tag.length);
-    const nextIdx = rest.search(/(?:\\n|\n)\[(ЗАМЕТКИ|ИНТЕРЕСЫ|ОШИБКИ|СЛОВАРЬ|PERPLEXITY|УЧЕБНИК|TG_ID|TG_USER|PARENT_TG_ID|PARENT_TG_USER|PARENT_NAME|СТРИК|ЩИТЫ_СТРИКА|LAST_ACTIVE)\]:/);
+    const nextIdx = rest.search(/(?:\\n|\n)\[(ЗАМЕТКИ|ИНТЕРЕСЫ|ОШИБКИ|СЛОВАРЬ|PERPLEXITY|УЧЕБНИК|TG_ID|TG_USER|PARENT_TG_ID|PARENT_TG_USER|PARENT_NAME|СТРИК|ЩИТЫ_СТРИКА|СТРИК_ДЕТИ|LAST_ACTIVE)\]:/);
     return (nextIdx === -1 ? rest : rest.slice(0, nextIdx)).replace(/^\\n|^\n/, '').trim();
   };
   const firstTagIdx = raw.search(TAG_PATTERN);
@@ -854,6 +854,7 @@ function parseStudentDossierBot(st) {
     schedule: (firstTagIdx === -1 ? raw : raw.slice(0, firstTagIdx)).trim(),
     streak: parseInt(getSec('[СТРИК]:'), 10) || 0,
     shields: Number.isNaN(parsedShields) ? 1 : Math.max(0, Math.min(3, parsedShields)),
+    childStreaks: getSec('[СТРИК_ДЕТИ]:'),
     lastActiveDate: getSec('[LAST_ACTIVE]:'),
     tgId: getSec('[TG_ID]:'),
     tgUser: getSec('[TG_USER]:'),
@@ -876,8 +877,9 @@ function serializeStudentDossierBot(doss) {
   if (doss.parentTgId) out += `\\n[PARENT_TG_ID]:\\n${doss.parentTgId}`;
   if (doss.parentTgUser) out += `\\n[PARENT_TG_USER]:\\n${doss.parentTgUser}`;
   if (doss.parentName) out += `\\n[PARENT_NAME]:\\n${doss.parentName}`;
-  if (doss.streak) out += `\\n[СТРИК]:\\n${doss.streak}`;
+  if (doss.streak !== undefined && doss.streak !== null) out += `\\n[СТРИК]:\\n${doss.streak}`;
   if (doss.shields !== undefined && doss.shields !== null) out += `\\n[ЩИТЫ_СТРИКА]:\\n${doss.shields}`;
+  if (doss.childStreaks) out += `\\n[СТРИК_ДЕТИ]:\\n${doss.childStreaks}`;
   if (doss.lastActiveDate) out += `\\n[LAST_ACTIVE]:\\n${doss.lastActiveDate}`;
   if (doss.perplexity) out += `\\n[PERPLEXITY]:\\n${doss.perplexity}`;
   if (doss.unit) out += `\\n[УЧЕБНИК]:\\n${doss.unit}`;
@@ -888,16 +890,52 @@ function serializeStudentDossierBot(doss) {
   return out;
 }
 
-function getStudentStreakReadOnly(st) {
+function parseChildStreaksMapBot(rawStr, fallbackStreak = 0, fallbackShields = 1) {
+  const map = {
+    АРИНА: { streak: fallbackStreak, shields: fallbackShields },
+    МАТВЕЙ: { streak: fallbackStreak, shields: fallbackShields }
+  };
+  if (!rawStr) return map;
+  for (const part of String(rawStr).split(',')) {
+    const m = part.trim().match(/^(АРИНА|МАТВЕЙ)\s*=\s*(\d+)(?::(\d+))?$/i);
+    if (m) {
+      const k = m[1].toUpperCase();
+      map[k] = {
+        streak: parseInt(m[2], 10) || 0,
+        shields: m[3] !== undefined ? Math.max(0, Math.min(3, parseInt(m[3], 10) || 0)) : fallbackShields
+      };
+    }
+  }
+  return map;
+}
+
+function getActorStreakAndShieldsBot(st, doss = null, actor = null) {
+  const d = doss || parseStudentDossierBot(st || {});
+  const baseStreak = parseInt(d.streak, 10) || 0;
+  let baseShields = d.shields !== undefined ? parseInt(d.shields, 10) : 1;
+  if (Number.isNaN(baseShields)) baseShields = 1;
+  const tagKey = (actor?.tagKey || '').toUpperCase();
+  const isGroup = /арина/i.test(st?.name || '') && /матвей/i.test(st?.name || '');
+  if (isGroup) {
+    const cMap = parseChildStreaksMapBot(d.childStreaks, baseStreak, baseShields);
+    if (tagKey === 'АРИНА' || tagKey === 'МАТВЕЙ') {
+      return { ...cMap[tagKey], isGroup: true, childMap: cMap };
+    }
+    return { streak: baseStreak, shields: baseShields, isGroup: true, childMap: cMap };
+  }
+  return { streak: baseStreak, shields: baseShields, isGroup: false, childMap: null };
+}
+
+function getStudentStreakReadOnly(st, actor = null) {
   if (!st) return { streak: 0, shields: 1, alreadyActiveToday: false };
   const doss = parseStudentDossierBot(st);
   const todayMinsk = getMinskDateString(0);
-  const curStreak = parseInt(doss.streak, 10) || 0;
-  let curShields = doss.shields !== undefined ? parseInt(doss.shields, 10) : 1;
-  if (Number.isNaN(curShields)) curShields = 1;
+  const info = getActorStreakAndShieldsBot(st, doss, actor);
   return {
-    streak: curStreak,
-    shields: curShields,
+    streak: info.streak,
+    shields: info.shields,
+    isGroup: info.isGroup,
+    childMap: info.childMap,
     alreadyActiveToday: (doss.lastActiveDate || '') === todayMinsk
   };
 }
@@ -911,83 +949,146 @@ function withDossierLock(fn) {
   return run;
 }
 
-async function recordStudentDailyActivity(st, actor = null) {
-  return withDossierLock(() => recordStudentDailyActivityLocked(st, actor));
+function didActorCompleteLessonHwBot(rawHw, tagKey = '') {
+  const hw = rawHw || '';
+  if (hw.includes('[ДЗ_ПРОВЕРЕНО]')) return true;
+  if (tagKey) {
+    if (hw.includes(`[ДЗ_ПРОВЕРЕНО_${tagKey}]`) || hw.includes(`[ДЗ_СДАНО_${tagKey}]`)) return true;
+    const hasPhoto = hw.includes(`[ФОТО_ДЗ_СДАНО_${tagKey}]`) || hw.includes('[ФОТО_ДЗ_СДАНО]');
+    const pctM = hw.match(new RegExp(`\\[ПРОГРЕСС_${tagKey}:(\\d+)%\\]`));
+    const pct = pctM ? parseInt(pctM[1], 10) : 0;
+    return hasPhoto && pct >= 75;
+  }
+  if (hw.includes('[ДЗ_СДАНО]')) return true;
+  const hasPhoto = hw.includes('[ФОТО_ДЗ_СДАНО]');
+  const pctM = hw.match(/\[ПРОГРЕСС_ДЗ:(\d+)%\]/);
+  const pct = pctM ? parseInt(pctM[1], 10) : 0;
+  return hasPhoto && pct >= 75;
 }
 
-async function recordStudentDailyActivityLocked(st, actor = null) {
-  if (!st || !st.id) return { streak: 1, shields: 1, isNewDay: false, alreadyActiveToday: true };
-  const doss = parseStudentDossierBot(st);
-  const todayMinsk = getMinskDateString(0);
-  const yesterdayMinsk = getMinskDateString(-1);
+function lessonHadAssignedHwBot(rawHw) {
+  const hw = rawHw || '';
+  return cleanHomeworkTextBot(hw).length > 10 ||
+    hw.includes('[КАРТОЧКИ_ДЗ]') ||
+    hw.includes('[ФОТО_ДЗ_СДАНО') ||
+    hw.includes('[ДЗ_СДАНО') ||
+    hw.includes('[ДЗ_ПРОВЕРЕНО');
+}
 
-  const lastDate = doss.lastActiveDate || '';
-  let curStreak = parseInt(doss.streak, 10) || 0;
-  let curShields = doss.shields !== undefined ? parseInt(doss.shields, 10) : 1;
-  if (Number.isNaN(curShields)) curShields = 1;
-  let isNewDay = false;
-  let alreadyActiveToday = false;
-  let shieldUsed = false;
-  let earnedNewShield = false;
+// Начисление +1 к стрику СТРОГО за полностью сданное ДЗ урока (>=75% + проверенное фото тетради),
+// не более 1 раза за урок на ребёнка, с проверкой прошлого урока на пропуски и раздельным учётом Арины и Матвея!
+async function recordLessonHwCompletionStreakBot(st, lesson = null, actor = null) {
+  return withDossierLock(async () => {
+    if (!st || !st.id) return { streak: 0, shields: 1, incremented: false };
+    const { data: freshSt } = await db.from('students').select('*').eq('id', st.id).maybeSingle();
+    const targetSt = freshSt || st;
+    const doss = parseStudentDossierBot(targetSt);
+    const tagKey = (actor?.tagKey || '').toUpperCase();
+    const info = getActorStreakAndShieldsBot(targetSt, doss, actor);
 
-  if (lastDate === todayMinsk) {
-    alreadyActiveToday = true;
-    return { streak: Math.max(curStreak, 1), shields: curShields, isNewDay: false, alreadyActiveToday: true, shieldUsed: false, earnedNewShield: false };
-  }
-
-  isNewDay = true;
-  // Честное окно между уроками репетиторства: 7 дней (щиты НЕ сгорают между занятиями!)
-  let daysDiff = 1;
-  if (lastDate && /^\d{4}-\d{2}-\d{2}$/.test(lastDate) && /^\d{4}-\d{2}-\d{2}$/.test(todayMinsk)) {
-    const tLast = Date.parse(lastDate + 'T00:00:00Z');
-    const tToday = Date.parse(todayMinsk + 'T00:00:00Z');
-    if (!Number.isNaN(tLast) && !Number.isNaN(tToday)) {
-      daysDiff = Math.max(0, Math.round((tToday - tLast) / 86400000));
+    let targetLesson = lesson;
+    if (targetLesson?.id) {
+      const { data: freshLs } = await db.from('lessons').select('*').eq('id', targetLesson.id).maybeSingle();
+      if (freshLs) targetLesson = freshLs;
     }
-  }
-
-  if (!lastDate || daysDiff <= 7) {
-    curStreak = (curStreak || 0) + 1;
-  } else if (curStreak > 1 && curShields > 0) {
-    // 🛡️ Щит заморозки спасает серию только если прошло больше 7 дней без практики!
-    curShields -= 1;
-    shieldUsed = true;
-    curStreak = curStreak + 1;
-  } else {
-    curStreak = 1;
-  }
-
-  // Каждые 5 ударных дней / выполненных ДЗ подряд ребёнок получает +1 🛡️ Щит заморозки (максимум 3 щита)
-  if (curStreak > 0 && curStreak % 5 === 0 && curShields < 3) {
-    curShields += 1;
-    earnedNewShield = true;
-  }
-
-  doss.streak = curStreak;
-  doss.shields = curShields;
-  doss.lastActiveDate = todayMinsk;
-  const newSched = serializeStudentDossierBot(doss);
-  await db.from('students').update({ schedule: newSched }).eq('id', st.id);
-  st.schedule = newSched;
-
-  const actorLabel = actor?.displayLabel || actor?.name || st.name;
-  const studentChatId = (actor?.actorId && /^\d+$/.test(String(actor.actorId))) ? String(actor.actorId) : null;
-  if (studentChatId && isNewDay) {
-    if (shieldUsed) {
-      bot.sendMessage(studentChatId, `🛡️ *Сработал твой Щит заморозки стрика, ${actor?.name || st.name}!*\nПрошло больше недели с прошлой практики, но щит защитил твой огонёк — серия *🔥 ${curStreak} подряд* полностью сохранена!\nОсталось щитов в запасе: *${curShields}/3* 🛡️`, { parse_mode: 'Markdown' }).catch(() => {});
+    if (!targetLesson) {
+      return { streak: info.streak, shields: info.shields, incremented: false };
     }
-    if (earnedNewShield) {
-      bot.sendMessage(studentChatId, `🎁 *НОВАЯ НАГРАДА, ${(actor?.name || st.name).toUpperCase()}!* 🎉\nЗа стабильную серию *🔥 ${curStreak} подряд* ты получаешь **+1 🛡️ Щит заморозки стрика**!\nТеперь у тебя в запасе: *${curShields}/3 🛡️*`, { parse_mode: 'Markdown' }).catch(() => {});
-    }
-  }
-  if (ADMIN_CHAT_ID && isNewDay) {
-    let extraNote = '';
-    if (shieldUsed) extraNote += `\n🛡️ *Сработал Щит заморозки!* Прошло >7 дней, но серия спасена (осталось щитов: ${curShields}).`;
-    if (earnedNewShield) extraNote += `\n🎁 *Награда за серию ${curStreak}:* ученик получил +1 🛡️ Щит заморозки (всего щитов: ${curShields})!`;
-    bot.sendMessage(ADMIN_CHAT_ID, `🔥 *[Ударный режим Streak]*: *${actorLabel}* позанимался(лась) сегодня в боте!\n🎯 Серия: *${curStreak} подряд* | 🛡️ Щитов: *${curShields}/3*! 🚀${extraNote}`, { parse_mode: 'Markdown' }).catch(() => {});
-  }
 
-  return { streak: curStreak, shields: curShields, isNewDay: true, alreadyActiveToday: false, shieldUsed, earnedNewShield };
+    const streakTag = tagKey ? `[СТРИК_УРОК_${tagKey}:1]` : '[СТРИК_УРОК:1]';
+    const hwNow = targetLesson.homework || '';
+    if (hwNow.includes(streakTag)) {
+      return { streak: info.streak, shields: info.shields, incremented: false, alreadyCountedForLesson: true };
+    }
+
+    // Проверяем предыдущий проведённый урок с заданным ДЗ (минимум за 36 часов до текущего урока, чтобы сдвоенные уроки ПТ+СБ не сжигали щит!)
+    const { data: prevConducted } = await db.from('lessons')
+      .select('id, date, topic, homework, status')
+      .eq('student_id', targetSt.id)
+      .eq('status', 'Проведен')
+      .order('date', { ascending: false })
+      .limit(12);
+
+    const curLsTime = targetLesson.date ? new Date(targetLesson.date).getTime() : Date.now();
+    const prevHwLesson = (prevConducted || []).find(l =>
+      String(l.id) !== String(targetLesson.id) &&
+      (curLsTime - new Date(l.date).getTime() >= 36 * 3600 * 1000) &&
+      lessonHadAssignedHwBot(l.homework || '')
+    );
+
+    let curStreak = info.streak || 0;
+    let curShields = info.shields ?? 1;
+    let shieldUsed = false;
+    let earnedNewShield = false;
+    let resetFromMissed = false;
+
+    const prevWasCompleted = !prevHwLesson || didActorCompleteLessonHwBot(prevHwLesson.homework || '', tagKey);
+    if (prevWasCompleted) {
+      curStreak = curStreak + 1;
+    } else if (curStreak >= 1 && curShields > 0) {
+      curShields -= 1;
+      shieldUsed = true;
+      curStreak = curStreak + 1;
+    } else {
+      resetFromMissed = curStreak > 0;
+      curStreak = 1;
+    }
+
+    if (curStreak > 0 && curStreak % 5 === 0 && curShields < 3) {
+      curShields += 1;
+      earnedNewShield = true;
+    }
+
+    const todayMinsk = getMinskDateString(0);
+    if (info.isGroup && (tagKey === 'АРИНА' || tagKey === 'МАТВЕЙ')) {
+      const cMap = info.childMap || parseChildStreaksMapBot(doss.childStreaks, doss.streak, doss.shields);
+      cMap[tagKey] = { streak: curStreak, shields: curShields };
+      doss.childStreaks = `АРИНА=${cMap.АРИНА.streak}:${cMap.АРИНА.shields},МАТВЕЙ=${cMap.МАТВЕЙ.streak}:${cMap.МАТВЕЙ.shields}`;
+      doss.streak = Math.max(cMap.АРИНА.streak, cMap.МАТВЕЙ.streak);
+      doss.shields = Math.max(cMap.АРИНА.shields, cMap.МАТВЕЙ.shields);
+    } else {
+      doss.streak = curStreak;
+      doss.shields = curShields;
+    }
+    doss.lastActiveDate = todayMinsk;
+
+    const newSched = serializeStudentDossierBot(doss);
+    await db.from('students').update({ schedule: newSched }).eq('id', targetSt.id);
+    st.schedule = newSched;
+
+    const updatedHw = `${streakTag} ${hwNow}`.replace(/[ \t]{2,}/g, ' ').trim();
+    targetLesson.homework = updatedHw;
+    if (lesson) lesson.homework = updatedHw;
+    await db.from('lessons').update({ homework: updatedHw }).eq('id', targetLesson.id);
+
+    const actorLabel = actor?.displayLabel || actor?.name || targetSt.name;
+    const studentChatId = (actor?.actorId && /^\d+$/.test(String(actor.actorId))) ? String(actor.actorId) : null;
+    if (studentChatId) {
+      if (shieldUsed) {
+        sendCleanMessage(studentChatId, `🛡️ *Сработал Щит заморозки стрика, ${actor?.name || targetSt.name}!*\nПрошлое ДЗ («${prevHwLesson?.topic || 'урок'}») не было закрыто полностью, но твой щит спас огонёк — серия *🔥 ${curStreak} ДЗ подряд* сохранена!\nОсталось щитов: *${curShields}/3* 🛡️`).catch(() => {});
+      }
+      if (earnedNewShield) {
+        sendCleanMessage(studentChatId, `🎁 *НОВАЯ НАГРАДА, ${(actor?.name || targetSt.name).toUpperCase()}!* 🎉\nЗа *🔥 ${curStreak} полностью сданных ДЗ подряд* ты получаешь *+1 🛡️ Щит заморозки стрика*!\nТеперь в запасе: *${curShields}/3 🛡️*`).catch(() => {});
+      }
+    }
+    if (ADMIN_CHAT_ID) {
+      let extraNote = '';
+      if (shieldUsed) extraNote += `\n🛡️ Сработал Щит заморозки за пропущенное прошлое ДЗ («${prevHwLesson?.topic || 'урок'}»), осталось щитов: ${curShields}/3.`;
+      if (resetFromMissed) extraNote += `\n⚠️ Прошлое ДЗ было пропущено без щитов в запасе — серия началась заново с 1.`;
+      if (earnedNewShield) extraNote += `\n🎁 Награда за ${curStreak} ДЗ подряд: +1 🛡️ Щит (всего ${curShields}/3)!`;
+      sendCleanMessage(ADMIN_CHAT_ID, `🔥 *[Зачтено ДЗ в серию Streak]*: *${actorLabel}* полностью закрыл(а) ДЗ к уроку «${targetLesson.topic || 'Урок'}» (≥75% + 📸 фото)!\n🎯 Честная серия: *${curStreak} ДЗ подряд* | 🛡️ Щитов: *${curShields}/3*${extraNote}`).catch(() => {});
+    }
+
+    return { streak: curStreak, shields: curShields, incremented: true, shieldUsed, earnedNewShield };
+  });
+}
+
+async function recordStudentDailyActivity(st, actor = null, lesson = null) {
+  if (lesson) {
+    return recordLessonHwCompletionStreakBot(st, lesson, actor);
+  }
+  const info = getActorStreakAndShieldsBot(st, null, actor);
+  return { streak: info.streak, shields: info.shields, isNewDay: false, alreadyActiveToday: true };
 }
 
 async function getStudentVocabularyBank(st) {
@@ -1180,10 +1281,13 @@ function extractHwWarmupErrorsFromDossier(doss) {
   return m ? m[1].trim() : '';
 }
 
-async function incrementStudentStreakBot(st, actor = null) {
-  if (!st || !st.id) return 1;
-  const res = await recordStudentDailyActivity(st, actor);
-  return res.streak || 1;
+async function incrementStudentStreakBot(st, actor = null, lesson = null) {
+  if (!st || !st.id) return 0;
+  if (lesson) {
+    const res = await recordLessonHwCompletionStreakBot(st, lesson, actor);
+    return res.streak ?? 0;
+  }
+  return getActorStreakAndShieldsBot(st, null, actor).streak || 0;
 }
 
 async function findStudentByTgChatId(chatIdStr) {
@@ -1304,9 +1408,11 @@ function cleanHomeworkTextBot(rawHw) {
     .replace(/\[\/?(ПРЕЗЕНТАЦИЯ_?ТЕКСТ|ПРЕЗЕНТАЦИЯ_?ФАЙЛ|ПРЕЗЕНТАЦИЯ|ДЕБРИФИНГ|КАРТОЧКИ_?ДЗ|СЦЕНАРИЙ_?УРОКА|КАСТОМНЫЙ_?ОТЧЕТ|ОТЧЕТ_?РОДИТЕЛЮ|МАТЕРИАЛЫ|ОС_ПО_ФОТО[A-ZА-Я0-9_]*)\]/gi, '')
     .replace(/\[(ДЗ_ПРОВЕРЕНО[A-ZА-Я0-9_]*|ДЗ_СДАНО[A-ZА-Я0-9_]*|ФОТО_ДЗ_СДАНО[A-ZА-Я0-9_]*|ФОТО_ФАЙЛ[A-ZА-Я0-9_]*:[^\]]+|ОТПРАВИТЬ[A-ZА-Я0-9_]*|ПЕРЕНЕСЕН[A-ZА-Я0-9_]*|АНОНС[A-ZА-Я0-9_]*|ПРОГРЕСС[A-ZА-Я0-9_]*:[^\]]+)\]/gi, '')
     .replace(/\[([A-ZА-Я0-9_]{3,}):[^\]]+\]/g, '')
-    // 4. Answers / Teacher keys / base64
+    // 4. Answers / Teacher keys / base64 / raw markdown ### & ---
     .replace(/(?:🔑|🎯)?\s*(?:КЛЮЧИ|ОТВЕТЫ)\s+ДЛЯ\s+(?:ПРЕПОДАВАТЕЛЯ|УЧИТЕЛЯ)[\s\S]*$/gi, '')
     .replace(/data:(image|application)\/[^;]+;base64,[A-Za-z0-9+/=]+/g, '')
+    .replace(/(?:^|\n)\s*-{3,}\s*(?=\n|$)/g, '\n')
+    .replace(/^\s*#{1,6}\s+/gm, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
@@ -1365,6 +1471,77 @@ function escapeHtmlBot(str) {
     .replace(/>/g, '&gt;');
 }
 
+function formatCompactDoneAndLeftForParentBot(actorSummary) {
+  const shortDone = [];
+  const shortLeft = [];
+  const steps = actorSummary?.completedSteps || {};
+  const hasPhoto = !!actorSummary?.hasNotebookPhoto;
+  const stepW = !!(steps.words || (actorSummary?.prog?.wordsBatch > 0) || (actorSummary?.prog?.cardsKnown >= 2));
+  const stepG = !!(steps.grammar || (actorSummary?.prog?.verbsBatch > 0));
+  const stepQ = !!(steps.quiz || (actorSummary?.prog?.pollsAnswered >= 2));
+
+  if (hasPhoto) shortDone.push('📸 письменное ДЗ в тетради (проверено)');
+  else shortLeft.push('📸 письменное ДЗ в тетради (нет фото)');
+
+  if (stepW) shortDone.push('🔤 слова урока');
+  else shortLeft.push('🔤 слова урока');
+
+  if (stepG) shortDone.push('📖 разбор правила');
+  else shortLeft.push('📖 разбор правила');
+
+  if (stepQ) shortDone.push('📝 мини-тест');
+  else shortLeft.push('📝 мини-тест');
+
+  return {
+    doneStr: shortDone.length > 0 ? shortDone.join(', ') : 'пока не приступал(а)',
+    leftStr: shortLeft.length > 0 ? shortLeft.join(', ') : 'всё выполнено на 100%!'
+  };
+}
+
+function buildParentLessonHwBreakdownBot(st, targetLesson, headerLabel = 'Выполнение прошлого ДЗ к уроку') {
+  if (!st || !targetLesson || !lessonHadAssignedHwBot(targetLesson.homework || '')) return '';
+  const sum = getHwCompletionSummary(st, targetLesson);
+  const dStr = targetLesson.date
+    ? new Date(targetLesson.date).toLocaleDateString('ru-RU', { timeZone: 'Europe/Minsk', day: 'numeric', month: 'long' })
+    : '';
+  const topicShort = ((targetLesson.topic || 'Урок').replace(/_+/g, ' ').replace(/\s+/g, ' ').trim()).slice(0, 55);
+  const titleCtx = dStr ? ` (${dStr} — «${topicShort}»)` : ` («${topicShort}»)`;
+
+  if (sum.arinaSummary && sum.matveySummary) {
+    const a = sum.arinaSummary;
+    const m = sum.matveySummary;
+    const aFmt = formatCompactDoneAndLeftForParentBot(a);
+    const mFmt = formatCompactDoneAndLeftForParentBot(m);
+    const aBadge = a.canSubmit ? '✅ сдано' : (a.pct > 0 ? '⏳ частично' : '❌ не сдано');
+    const mBadge = m.canSubmit ? '✅ сдано' : (m.pct > 0 ? '⏳ частично' : '❌ не сдано');
+    return (
+      `📊 *${headerLabel}${titleCtx} — общий прогресс ${sum.pct}%:*\n` +
+      `• *👧 Арина — ${a.pct}% (${aBadge}):*\n` +
+      `   ✅ Сделано: ${aFmt.doneStr}\n` +
+      `   ⏳ Не сделано: ${aFmt.leftStr}\n` +
+      `• *👦 Матвей — ${m.pct}% (${mBadge}):*\n` +
+      `   ✅ Сделано: ${mFmt.doneStr}\n` +
+      `   ⏳ Не сделано: ${mFmt.leftStr}`
+    );
+  }
+
+  const fmt = formatCompactDoneAndLeftForParentBot(sum);
+  const statusBadge = sum.canSubmit ? '✅ сдано полностью' : (sum.pct > 0 ? '⚠️ выполнено частично' : '❌ не выполнено');
+  return (
+    `📊 *${headerLabel}${titleCtx}: ${sum.pct}% (${statusBadge})*\n` +
+    `• *Что сделано:* ${fmt.doneStr}\n` +
+    `• *Что не сделано:* ${fmt.leftStr}`
+  );
+}
+
+function formatStreakLineForParentBot(st, doss = null) {
+  const info = getActorStreakAndShieldsBot(st, doss);
+  if (info.isGroup && info.childMap) {
+    return `🔥 *Серия сданных ДЗ подряд:* 👧 Арина — *${info.childMap.АРИНА.streak}* (🛡️ ${info.childMap.АРИНА.shields}/3) | 👦 Матвей — *${info.childMap.МАТВЕЙ.streak}* (🛡️ ${info.childMap.МАТВЕЙ.shields}/3)`;
+  }
+  return `🔥 *Серия сданных ДЗ подряд:* *${info.streak || 0}* (защита: 🛡️ ${info.shields ?? 1}/3)`;
+}
+
 async function sendParentLessonReportBot(st, lesson) {
   if (!st) return { sent: false, reason: 'no_student' };
   const doss = parseStudentDossierBot(st);
@@ -1375,6 +1552,31 @@ async function sendParentLessonReportBot(st, lesson) {
   const stNameWith = formatStudentNameWithBot(st.name);
   const dateStr = lesson?.date ? new Date(lesson.date).toLocaleDateString('ru-RU', { timeZone: 'Europe/Minsk', day: 'numeric', month: 'long' }) : 'сегодня';
   const greeting = getParentGreetingBot(st, doss);
+
+  // Определяем статус ДЗ для родителя: если по текущему уроку уже есть прогресс (>0% или фото) — показываем его;
+  // иначе (отчёт отправляется сразу после урока) показываем итог выполнения ПРОШЛОГО ДЗ к сегодняшнему занятию!
+  let hwStatsBlock = '';
+  const curSum = lesson ? getHwCompletionSummary(st, lesson) : null;
+  if (curSum && (curSum.pct > 0 || curSum.hasNotebookPhoto || (curSum.arinaSummary && (curSum.arinaSummary.pct > 0 || curSum.matveySummary.pct > 0)))) {
+    hwStatsBlock = buildParentLessonHwBreakdownBot(st, lesson, 'Выполнение ДЗ по уроку');
+  } else {
+    const { data: prevConducted } = await db.from('lessons')
+      .select('id, date, topic, homework, status')
+      .eq('student_id', st.id)
+      .eq('status', 'Проведен')
+      .order('date', { ascending: false })
+      .limit(10);
+    const curLsTime = lesson?.date ? new Date(lesson.date).getTime() : Date.now();
+    const prevHwLs = (prevConducted || []).find(l =>
+      (!lesson?.id || String(l.id) !== String(lesson.id)) &&
+      (curLsTime - new Date(l.date).getTime() >= 6 * 3600 * 1000) &&
+      lessonHadAssignedHwBot(l.homework || '')
+    );
+    if (prevHwLs) {
+      hwStatsBlock = buildParentLessonHwBreakdownBot(st, prevHwLs, 'Как выполнено прошлое ДЗ к уроку');
+    }
+  }
+  const streakLine = formatStreakLineForParentBot(st, doss);
   
   // Check if a pre-approved custom report was provided by the teacher
   let aiReport = '';
@@ -1389,10 +1591,10 @@ async function sendParentLessonReportBot(st, lesson) {
     : `Сегодня (${dateStr}) провели занятие по английскому с *${stNameWith}*.`;
 
   if (!aiReport) {
-    const prompt = `Ты — вежливый преподаватель английского языка Игорь. Составь КОРОТКИЙ (до 700 символов) структурированный отчёт для родителя ученика ${st.name} (${st.grade || ''}) по итогам проведённого урока (${dateStr}).\nОбращение строго: "${greeting}" (НИКОГДА не обращайся к родителю по имени ребёнка!).\nТема урока: "${lesson?.topic || 'Практика английского по программе'}".\nАктивный словарь: "${cleanVocab || 'по теме урока'}".\nСвежие зоны роста (только актуальное; если пусто — напиши, что прошлые ошибки успешно закрыты и закрепляем тему урока): "${freshParentErrors || 'прошлые ошибки отработаны, закрепляем новую тему урока'}".\nДомашнее задание (краткий контекст, НЕ копируй его целиком и НЕ пиши "Привет, ${st.name}"): "${rawHw ? rawHw.slice(0, 350) : 'повторить лексику урока'}".\nСерия активности в тренажёре: ${doss.streak || 0}.\nСтруктура: 1) ${greeting} + ${dayIntro.replace(/\*/g, '')} 2) 📚 Тема урока. 3) ✅ Что получилось хорошо. 4) 🎯 Над чем работаем / закрепление. 5) 📌 Кратко про ДЗ (1-2 строки, 10-15 минут, без детского текста). 6) Спасибо за поддержку! 🌟`;
+    const prompt = `Ты — вежливый преподаватель английского языка Игорь. Составь КОРОТКИЙ (до 550 символов) структурированный отчёт для родителя ученика ${st.name} (${st.grade || ''}) по итогам проведённого урока (${dateStr}).\nОбращение строго: "${greeting}" (НИКОГДА не обращайся к родителю по имени ребёнка!).\nТема урока: "${lesson?.topic || 'Практика английского по программе'}".\nАктивный словарь: "${cleanVocab || 'по теме урока'}".\nСвежие зоны роста (только актуальное; если пусто — напиши, что прошлые ошибки успешно закрыты и закрепляем тему урока): "${freshParentErrors || 'прошлые ошибки отработаны, закрепляем новую тему урока'}".\nНовое домашнее задание (краткий контекст, НЕ копируй его целиком и НЕ пиши "Привет, ${st.name}"): "${rawHw ? rawHw.slice(0, 300) : 'повторить лексику урока'}".\nСтруктура: 1) ${greeting} + ${dayIntro.replace(/\*/g, '')} 2) 📚 Тема урока. 3) ✅ Что получилось хорошо. 4) 🎯 Над чем работаем / закрепление. 5) 📌 Новое ДЗ (1-2 строки: 10-15 минут, слова/тест в боте + письменное задание в тетради с фото). НЕ пиши блок статистики прошлого ДЗ и стрика — система добавит точные цифры автоматически!`;
     try {
       const planRes = await executeFunctionCall('generate_lesson_plan', { prompt });
-      aiReport = planRes.generated_plan || '';
+      aiReport = (planRes.generated_plan || '').replace(/\n*Спасибо за поддержку!.*$/is, '').trim();
     } catch (e) {}
   }
 
@@ -1410,13 +1612,22 @@ async function sendParentLessonReportBot(st, lesson) {
       lines.push(`🎯 *Закрепление:* прошлые сложные моменты успешно отработаны, закрепляем новую тему на практике.`);
     }
     if (rawHw) {
-      lines.push(`📌 *Домашнее задание:* короткая практика на 10–15 минут (повторение ключевых слов в боте и письменное задание в тетради).`);
+      lines.push(`📌 *Новое домашнее задание:* короткая практика на 10–15 минут (слова и мини-тест в боте + письменное задание в тетради с фотоотчётом).`);
     }
-    if ((doss.streak || 0) > 0) {
-      lines.push(`🔥 *Серия выполненных ДЗ:* ${doss.streak} подряд!`);
-    }
-    lines.push('', 'Спасибо за поддержку! 🌟');
     aiReport = lines.join('\n');
+  }
+
+  // Гарантируем, что в КАЖДОМ отчёте родителю есть точный процент ДЗ, что сделано и что не сделано!
+  if (hwStatsBlock && !/Что сделано:|Сделано:/i.test(aiReport)) {
+    aiReport = aiReport.replace(/\n*Спасибо за поддержку!.*$/is, '').trim();
+    aiReport += `\n\n${hwStatsBlock}`;
+  }
+  if (!/Серия (?:выполненных|сданных|активности)/i.test(aiReport)) {
+    aiReport = aiReport.replace(/\n*Спасибо за поддержку!.*$/is, '').trim();
+    aiReport += `\n${streakLine}`;
+  }
+  if (!/Спасибо за поддержку/i.test(aiReport)) {
+    aiReport += `\n\nСпасибо за поддержку! 🌟`;
   }
   const kb = buildParentKeyboard(st.id);
   try {
@@ -1909,6 +2120,19 @@ function computeSingleActorHwSummary(st, lesson, actor) {
     prog.photoFeedback = fbMatch[1].trim();
   }
 
+  const stepsTagName = `ШАГИ_${tagKey || 'ДЗ'}`;
+  const stepsMatch = hwRaw.match(new RegExp(`\\[${stepsTagName}:([A-Z,]+)\\]`));
+  if (stepsMatch && stepsMatch[1]) {
+    const codes = stepsMatch[1].split(',');
+    if (codes.includes('W')) prog.completedSteps.words = true;
+    if (codes.includes('G')) prog.completedSteps.grammar = true;
+    if (codes.includes('Q')) prog.completedSteps.quiz = true;
+    if (codes.includes('P')) {
+      prog.photoSubmitted = true;
+      prog.completedSteps.written = true;
+    }
+  }
+
   const hasPersistedPhoto = !!(
     prog.photoSubmitted ||
     hwRaw.includes(photoTag) ||
@@ -1922,21 +2146,36 @@ function computeSingleActorHwSummary(st, lesson, actor) {
     prog.completedSteps.written = true;
   }
 
-  if (tagKey) {
-    if (hwRaw.includes(`[ДЗ_ПРОВЕРЕНО_${tagKey}]`) || hwRaw.includes('[ДЗ_ПРОВЕРЕНО]')) {
-      prog.completedSteps.written = true;
+  const wasAlreadyAccepted = tagKey
+    ? (hwRaw.includes(`[ДЗ_ПРОВЕРЕНО_${tagKey}]`) || hwRaw.includes(`[ДЗ_СДАНО_${tagKey}]`) || hwRaw.includes('[ДЗ_ПРОВЕРЕНО]'))
+    : (hwRaw.includes('[ДЗ_ПРОВЕРЕНО]') || hwRaw.includes('[ДЗ_СДАНО]'));
+
+  if ((tagKey && hwRaw.includes(`[ДЗ_ПРОВЕРЕНО_${tagKey}]`)) || hwRaw.includes('[ДЗ_ПРОВЕРЕНО]')) {
+    prog.completedSteps.written = true;
+    prog.completedSteps.words = true;
+    prog.completedSteps.grammar = true;
+    prog.completedSteps.quiz = true;
+    prog.photoSubmitted = true;
+  }
+
+  // Восстанавливаем выполненные блоки для прошлых уроков, где был сохранён только процент без тега [ШАГИ_...]
+  const savedPctMatch = tagKey
+    ? hwRaw.match(new RegExp(`\\[ПРОГРЕСС_${tagKey}:(\\d+)%\\]`))
+    : hwRaw.match(/\[ПРОГРЕСС_ДЗ:(\d+)%\]/);
+  const savedRawPct = savedPctMatch ? (parseInt(savedPctMatch[1], 10) || 0) : 0;
+  if (!stepsMatch && savedRawPct > 0) {
+    const interactiveRemainder = hasPersistedPhoto ? Math.max(0, savedRawPct >= 100 ? 60 : (savedRawPct >= 95 ? 40 : (savedRawPct >= 75 && wasAlreadyAccepted ? 20 : 0))) : Math.min(60, savedRawPct);
+    if (interactiveRemainder >= 20 && !prog.completedSteps.words && !prog.completedSteps.grammar && !prog.completedSteps.quiz) {
       prog.completedSteps.words = true;
-      prog.completedSteps.grammar = true;
-      prog.completedSteps.quiz = true;
-      prog.photoSubmitted = true;
     }
-  } else {
-    if (hwRaw.includes('[ДЗ_ПРОВЕРЕНО]')) {
-      prog.completedSteps.written = true;
+    if (interactiveRemainder >= 40 && !(prog.completedSteps.words && prog.completedSteps.grammar)) {
+      prog.completedSteps.words = true;
+      prog.completedSteps.grammar = true;
+    }
+    if (interactiveRemainder >= 60) {
       prog.completedSteps.words = true;
       prog.completedSteps.grammar = true;
       prog.completedSteps.quiz = true;
-      prog.photoSubmitted = true;
     }
   }
 
@@ -1944,33 +2183,26 @@ function computeSingleActorHwSummary(st, lesson, actor) {
   const stepGrammar = !!(prog.completedSteps.grammar || prog.verbsBatch > 0);
   const stepQuiz = !!(prog.completedSteps.quiz || prog.pollsAnswered >= 2);
   const hasNotebookPhoto = !!(prog.photoSubmitted);
-  const stepWritten = hasNotebookPhoto;
 
-  // Интерактивные кнопки дают максимум 60% (по 20% за каждый блок).
-  // Без фото письменного ДЗ в тетради набрать 75% и нажать «Я сделал(а) ДЗ!» НЕВОЗМОЖНО.
+  // ЧЕСТНАЯ ПРОЗРАЧНАЯ ФОРМУЛА ПРОГРЕССА ДЗ:
+  // • 3 интерактивных блока в боте (Слова +20%, Правило/Игра +20%, Тестик +20%) = максимум 60% без тетради (сдача закрыта).
+  // • Проверенное фото рукописного ДЗ в тетради = +55%:
+  //   - только фото без бота = 55% (нужно пройти хотя бы 1 блок на 2 минуты, чтобы набрать 75%);
+  //   - фото + 1 блок = 75% (открывается сдача ✅);
+  //   - фото + 2 блока = 95% ✅;
+  //   - фото + все 3 блока = 100% ✅.
   let pct = 0;
   if (stepWords) pct += 20;
   if (stepGrammar) pct += 20;
   if (stepQuiz) pct += 20;
   if (hasNotebookPhoto) {
-    pct = Math.max(75, pct + 55);
+    pct += 55;
+    if (wasAlreadyAccepted && pct < 75) pct = 75;
   }
 
-  if (tagKey) {
-    const actorRegex = new RegExp(`\\[ПРОГРЕСС_${tagKey}:(\\d+)%\\]`);
-    const actorMatch = hwRaw.match(actorRegex);
-    if (actorMatch) {
-      const savedActorPct = parseInt(actorMatch[1], 10) || 0;
-      if (hasNotebookPhoto && savedActorPct > pct) pct = savedActorPct;
-      else if (!hasNotebookPhoto && savedActorPct > pct) pct = Math.min(60, savedActorPct);
-    }
-  } else {
-    const savedMatch = hwRaw.match(/\[ПРОГРЕСС_ДЗ:(\d+)%\]/);
-    if (savedMatch) {
-      const savedPct = parseInt(savedMatch[1], 10) || 0;
-      if (hasNotebookPhoto && savedPct > pct) pct = savedPct;
-      else if (!hasNotebookPhoto && savedPct > pct) pct = Math.min(60, savedPct);
-    }
+  if (savedRawPct > pct) {
+    if (hasNotebookPhoto && wasAlreadyAccepted) pct = savedRawPct;
+    else if (!hasNotebookPhoto) pct = Math.min(60, savedRawPct);
   }
   if (hwRaw.includes('[ДЗ_ПРОВЕРЕНО]')) pct = 100;
   if (pct > 100) pct = 100;
@@ -1979,21 +2211,21 @@ function computeSingleActorHwSummary(st, lesson, actor) {
   const leftList = [];
 
   if (hasNotebookPhoto) {
-    doneList.push('📸 Письменное ДЗ в тетради (фото проверено и зачтено ботом ✅)');
+    doneList.push('📸 Письменное ДЗ в тетради (+55%, фото проверено ботом ✅)');
   } else {
-    leftList.push('📸 ОБЯЗАТЕЛЬНО: Выполнить письменное задание с PNG-карточки в тетради от руки и прислать фото тетрадки в чат');
+    leftList.push('📸 ОБЯЗАТЕЛЬНО: Выполнить письменное задание с карточки в тетради от руки и прислать фото (+55%)');
   }
 
   if (stepWords) {
     doneList.push(`🔤 Слова урока / Флеш-карточки (+20%, слов: ${prog.seenWords.length || prog.cardsKnown || 5})`);
   } else {
-    leftList.push('🔤 Нажать «Слова урока» или пройти «Флеш-карточки» (+20%)');
+    leftList.push('🔤 Нажать «5 слов урока» или пройти «Флеш-карточки» (+20%)');
   }
 
   if (stepGrammar) {
-    doneList.push('🧩 Разбор правила / Глаголы / Мини-игра (+20%)');
+    doneList.push('📖 Разбор правила / Глаголы / Мини-игра (+20%)');
   } else {
-    leftList.push('🧩 Открыть «Разбор правила / Глаголы / Мини-игру» (+20%)');
+    leftList.push('📖 Открыть «Правило урока» или «Мини-игру» (+20%)');
   }
 
   if (stepQuiz) {
@@ -2016,7 +2248,7 @@ function computeSingleActorHwSummary(st, lesson, actor) {
     doneList,
     leftList,
     todoList: leftList,
-    completedSteps: prog.completedSteps,
+    completedSteps: { words: stepWords, grammar: stepGrammar, quiz: stepQuiz, written: hasNotebookPhoto },
     doneText: doneList.length > 0 ? doneList.join('\n• ') : 'Пока ничего не выполнено (0%)',
     leftText: leftList.length > 0 ? leftList.join('\n• ') : 'Все блоки и фото письменного ДЗ выполнены на 100%!'
   };
@@ -2034,10 +2266,31 @@ function getHwCompletionSummary(st, lesson, chatIdOrUserId = null, fromUser = nu
     const matveySum = computeSingleActorHwSummary(st, lesson, matveyActor);
     summary.arinaSummary = arinaSum;
     summary.matveySummary = matveySum;
+    const aFmt = formatCompactDoneAndLeftForParentBot(arinaSum);
+    const mFmt = formatCompactDoneAndLeftForParentBot(matveySum);
     summary.groupBreakdownText =
       `👥 Раздельный статус по группе (Арина vs Матвей):\n` +
-      `• 👧 Арина Воронина: ${arinaSum.pct}% (${arinaSum.canSubmit ? 'Готова к сдаче ✅' : 'Ещё делает 🔒'}) — ${arinaSum.doneList.length ? arinaSum.doneList.map(s => s.split(' (')[0]).join(', ') : 'ещё не приступала'}\n` +
-      `• 👦 Матвей Воронин: ${matveySum.pct}% (${matveySum.canSubmit ? 'Готов к сдаче ✅' : 'Ещё делает 🔒'}) — ${matveySum.doneList.length ? matveySum.doneList.map(s => s.split(' (')[0]).join(', ') : 'ещё не приступал'}`;
+      `• 👧 Арина Воронина: ${arinaSum.pct}% (${arinaSum.canSubmit ? 'Сдано ✅' : 'В процессе 🔒'}) — сделано: ${aFmt.doneStr}; не сделано: ${aFmt.leftStr}\n` +
+      `• 👦 Матвей Воронин: ${matveySum.pct}% (${matveySum.canSubmit ? 'Сдано ✅' : 'В процессе 🔒'}) — сделано: ${mFmt.doneStr}; не сделано: ${mFmt.leftStr}`;
+
+    // Если запрос без конкретного ребёнка (родитель / общий отчёт преподавателя) — отдаём среднее по паре и сводные списки
+    if (!actor.tagKey) {
+      summary.pct = Math.round((arinaSum.pct + matveySum.pct) / 2);
+      summary.hasNotebookPhoto = arinaSum.hasNotebookPhoto && matveySum.hasNotebookPhoto;
+      summary.canSubmit = arinaSum.canSubmit && matveySum.canSubmit;
+      summary.isReadyToSubmit = summary.canSubmit;
+      summary.doneList = [
+        `👧 Арина (${arinaSum.pct}%): ${aFmt.doneStr}`,
+        `👦 Матвей (${matveySum.pct}%): ${mFmt.doneStr}`
+      ];
+      summary.leftList = [
+        `👧 Арина: ${aFmt.leftStr}`,
+        `👦 Матвей: ${mFmt.leftStr}`
+      ];
+      summary.todoList = summary.leftList;
+      summary.doneText = summary.doneList.join('\n  • ');
+      summary.leftText = summary.leftList.join('\n  • ');
+    }
   } else {
     summary.groupBreakdownText = '';
   }
@@ -2080,6 +2333,22 @@ async function persistHwProgressPercent(lesson, pct, actor = null, st = null) {
   try {
     let hw = lesson.homework || '';
     const tagKey = actor?.tagKey || '';
+    if (st && st.id) {
+      const prog = getPracticeProgress(st.id, lesson.id, tagKey);
+      const stepCodes = [];
+      if (prog.completedSteps.words || prog.wordsBatch > 0 || prog.cardsKnown >= 2) stepCodes.push('W');
+      if (prog.completedSteps.grammar || prog.verbsBatch > 0) stepCodes.push('G');
+      if (prog.completedSteps.quiz || prog.pollsAnswered >= 2) stepCodes.push('Q');
+      const photoTag = tagKey ? `[ФОТО_ДЗ_СДАНО_${tagKey}]` : '[ФОТО_ДЗ_СДАНО]';
+      if (prog.photoSubmitted || hw.includes(photoTag) || (!tagKey && hw.includes('[ФОТО_ДЗ_СДАНО]'))) stepCodes.push('P');
+      if (stepCodes.length > 0) {
+        const sTagKey = `ШАГИ_${tagKey || 'ДЗ'}`;
+        const sTag = `[${sTagKey}:${stepCodes.join(',')}]`;
+        const sRegex = new RegExp(`\\[${sTagKey}:[^\\]]+\\]`, 'g');
+        if (sRegex.test(hw)) hw = hw.replace(sRegex, sTag);
+        else hw = `${hw.trim()} ${sTag}`.trim();
+      }
+    }
     if (tagKey) {
       const actorTag = `[ПРОГРЕСС_${tagKey}:${pct}%]`;
       const actorRegex = new RegExp(`\\[ПРОГРЕСС_${tagKey}:\\d+%\\]`, 'g');
@@ -2108,6 +2377,16 @@ async function persistHwProgressPercent(lesson, pct, actor = null, st = null) {
     lesson.homework = hw;
     await db.from('lessons').update({ homework: hw }).eq('id', lesson.id);
     if (typeof schedulePersistBotSessions === 'function') schedulePersistBotSessions();
+
+    // Если ученик уже прислал проверенное фото тетрадки И теперь добил интерактив до >= 75% —
+    // автоматически фиксируем сдачу ДЗ и начисляем +1 к серии (не более 1 раза за урок)!
+    const actorHasPhoto = tagKey
+      ? (hw.includes(`[ФОТО_ДЗ_СДАНО_${tagKey}]`) || hw.includes('[ФОТО_ДЗ_СДАНО]'))
+      : hw.includes('[ФОТО_ДЗ_СДАНО]');
+    if (st && st.id && pct >= 75 && actorHasPhoto) {
+      await markHwTagForActor(lesson, 'СДАНО', actor);
+      await recordLessonHwCompletionStreakBot(st, lesson, actor);
+    }
   } catch (e) {}
 }
 
@@ -2257,7 +2536,7 @@ async function buildStudentAnalyticsAndProgressReport(st, options = { forParent:
     if (inProgressCount > 0 && currentSummary) {
       text += `• ⏳ *Текущее ДЗ (в работе прямо сейчас):* готовность ${currentSummary.pct}% (${currentSummary.hasNotebookPhoto ? '📸 фото тетрадки получено ✅' : 'ждём 📸 фото письменного упражнения в тетради'})\n`;
     }
-    text += `• 🔥 *Текущая серия без пропусков (Streak):* ${doss.streak || 0} ДЗ подряд\n`;
+    text += `• ${formatStreakLineForParentBot(st, doss)}\n`;
 
     if (fixedDates.length > 0) {
       const shownFixed = fixedDates.slice(0, 6);
@@ -2275,15 +2554,17 @@ async function buildStudentAnalyticsAndProgressReport(st, options = { forParent:
 
     if (latestLesson && currentSummary) {
       const latestDateStr = new Date(latestLesson.date).toLocaleDateString('ru-RU', { timeZone: 'Europe/Minsk' });
+      const detailedCurrentBlock = buildParentLessonHwBreakdownBot(st, latestLesson, 'Подробный разбор текущего ДЗ');
       text += `\n\n━━━━━━━━━━━━━━\n`;
       text += `🎯 *3. СТАТУС ТЕКУЩЕГО ДОМАШНЕГО ЗАДАНИЯ (урок от ${latestDateStr}):*\n`;
-      text += `• Тема: «${(latestLesson.topic || 'Практика английского').slice(0, 80)}»\n`;
-      text += `• Выполнено сейчас: *${currentSummary.pct}%*\n`;
-      if (currentSummary.groupBreakdownText) {
-        text += `${currentSummary.groupBreakdownText}\n`;
+      if (detailedCurrentBlock) {
+        text += `${detailedCurrentBlock}\n`;
+      } else {
+        text += `• Тема: «${(latestLesson.topic || 'Практика английского').slice(0, 80)}»\n`;
+        text += `• Выполнено сейчас: *${currentSummary.pct}%*\n`;
+        text += `• Что уже сделано:\n  • ${currentSummary.doneText}\n`;
+        text += `• Что осталось доделать:\n  • ${currentSummary.leftText}\n`;
       }
-      text += `• Что уже сделано ребёнком:\n  • ${currentSummary.doneText}\n`;
-      text += `• Что осталось доделать:\n  • ${currentSummary.leftText}\n`;
     }
 
     if (doss.errors || warmupErrors) {
@@ -6697,8 +6978,20 @@ bot.on('callback_query', async (query) => {
         } else if (debMatch && debMatch[1].trim()) {
           note = debMatch[1].trim().replace(/\s+/g, ' ').slice(0, 220);
         }
-        const statusIcon = hwSum.canSubmit ? '✅ ДЗ выполнено (100%)' : (hwSum.pct > 0 ? `⏳ В процессе (${hwSum.pct}%)` : (cleanHomeworkTextBot(rawHw).length > 10 ? '📌 ДЗ задано (0%)' : 'ℹ️ Без письменного ДЗ'));
-        blocks.push(`📅 *${dStr}* — *${topicClean}*\n   • Статус ДЗ: ${statusIcon}${note ? `\n   • Итог урока: _${note}${note.length >= 220 ? '...' : ''}_` : ''}`);
+        const hasAssigned = lessonHadAssignedHwBot(rawHw);
+        let hwLine = 'ℹ️ Без отдельного письменного ДЗ';
+        if (hasAssigned) {
+          if (hwSum.arinaSummary && hwSum.matveySummary) {
+            const aF = formatCompactDoneAndLeftForParentBot(hwSum.arinaSummary);
+            const mF = formatCompactDoneAndLeftForParentBot(hwSum.matveySummary);
+            hwLine = `${hwSum.pct}% (общий)\n     └ 👧 Арина (${hwSum.arinaSummary.pct}%): сделано — ${aF.doneStr}; не сделано — ${aF.leftStr}\n     └ 👦 Матвей (${hwSum.matveySummary.pct}%): сделано — ${mF.doneStr}; не сделано — ${mF.leftStr}`;
+          } else {
+            const sF = formatCompactDoneAndLeftForParentBot(hwSum);
+            const stIcon = hwSum.canSubmit ? '✅' : (hwSum.pct > 0 ? '⏳' : '❌');
+            hwLine = `${stIcon} *${hwSum.pct}%* | Сделано: ${sF.doneStr} | Не сделано: ${sF.leftStr}`;
+          }
+        }
+        blocks.push(`📅 *${dStr}* — *${topicClean}*\n   • Выполнение ДЗ: ${hwLine}${note ? `\n   • Итог урока: _${note}${note.length >= 220 ? '...' : ''}_` : ''}`);
       }
 
       await sendCleanMessage(chatId, blocks.join('\n\n'), {
@@ -6732,9 +7025,12 @@ bot.on('callback_query', async (query) => {
       
       let msg = `${pGreeting}\n📚 *Свежее домашнее задание (${st.name} — на 10–15 минут):*\n📅 Урок от: ${dStr}\n📖 *Тема:* ${topicClean}\n📌 *Задание для ребёнка:*\n${cleanHw || 'Выполнить упражнение на карточке в тетради и нажать кнопки ниже'}`;
       if (cards.length > 0) msg += `\n\n🖼 *Прикреплено карточек для тетради:* ${cards.length} шт. (отправляю ниже)`;
-      msg += `\n\n📊 *Прогресс ребёнка сейчас:* *${hwSum.pct}%* (${hwSum.canSubmit ? '✅ *Полностью выполнено и фото тетрадки проверено!*' : `⏳ *В процессе (${hwSum.hasNotebookPhoto ? 'фото тетрадки получено ✅' : 'ждём 📸 фото письменного ДЗ в тетради'})*`})`;
-      if (hwSum.groupBreakdownText) msg += `\n${hwSum.groupBreakdownText}`;
-      msg += `\n• Уже сделано: ${hwSum.doneText}\n• Осталось: ${hwSum.leftText}`;
+      const detailedHwBlock = buildParentLessonHwBreakdownBot(st, lastLs, 'Текущий прогресс выполнения ДЗ');
+      if (detailedHwBlock) {
+        msg += `\n\n${detailedHwBlock}`;
+      } else {
+        msg += `\n\n📊 *Прогресс ребёнка сейчас:* *${hwSum.pct}%*\n• Что сделано: ${hwSum.doneText}\n• Что не сделано: ${hwSum.leftText}`;
+      }
       
       await sendCleanMessage(chatId, msg, {
         reply_markup: {
@@ -7660,9 +7956,6 @@ ${materialsText || `Слова: "${doss.vocab || 'mystery, puzzle, hero, power'}
           }
           const hwStatus = getHwCompletionSummary(st, lastLs, chatId, query.from);
           await persistHwProgressPercent(lastLs, hwStatus.pct, actor, st);
-          if (prog.cardsKnown >= 5) {
-            await incrementStudentStreakBot(st, actor);
-          }
           const totalXp = addStudentXp(st.id, lastLs?.id, query.from?.id, userName, 5, actor?.tagKey || '');
           knownBanner = `✅ <i>Зачтено: «${escapeHtmlBot(knownCard.en)}» (+5 XP)</i>\n\n`;
           await bot.answerCallbackQuery(query.id, { text: `🎉 Отлично, ${userName}! +5 XP (Готовность ДЗ: ${hwStatus.pct}%)!` });
@@ -8407,11 +8700,11 @@ ${shwAcademic ? `\nАКАДЕМИЧЕСКАЯ СПРАВКА (${shwAcademic.sour
         return;
       }
 
-      // Ученик прислал фото тетрадки (проверено ботом) И набрал >= 75% -> официально засчитываем сдачу ДЗ!
-      const newStreak = st ? await incrementStudentStreakBot(st, actor) : 1;
+      // Ученик прислал фото тетрадки (проверено ботом) И набрал >= 75% -> официально засчитываем сдачу ДЗ и +1 к серии ДЗ!
       if (ls) {
         await markHwTagForActor(ls, 'СДАНО', actor);
       }
+      const newStreak = st ? await incrementStudentStreakBot(st, actor, ls) : 1;
 
       await bot.answerCallbackQuery(query.id, { text: `🎉 Ура! Фото тетрадки проверено, ДЗ (${hwStatus.pct}%) официально сдано!` });
 
@@ -9687,7 +9980,6 @@ ${cardTasks ? `ЭТАЛОННЫЕ ЗАДАНИЯ/ОТВЕТЫ К НАШЕМУ У
           return;
         }
 
-        const newStreak = await incrementStudentStreakBot(st);
         rawProg.photoSubmitted = true;
         rawProg.photoFileId = largestPhoto.file_id;
         rawProg.completedSteps.written = true;
@@ -9696,8 +9988,13 @@ ${cardTasks ? `ЭТАЛОННЫЕ ЗАДАНИЯ/ОТВЕТЫ К НАШЕМУ У
         if (lastLs) {
           await persistPhotoHwData(lastLs, actor, largestPhoto.file_id, ocrAnalysis);
           await persistHwProgressPercent(lastLs, updatedProg.pct, actor, st);
-          await markHwTagForActor(lastLs, 'СДАНО', actor);
+          if (updatedProg.canSubmit) {
+            await markHwTagForActor(lastLs, 'СДАНО', actor);
+          }
         }
+        const newStreak = updatedProg.canSubmit
+          ? await incrementStudentStreakBot(st, actor, lastLs)
+          : getActorStreakAndShieldsBot(st, null, actor).streak;
 
         const summaryErrMatch = (ocrAnalysis || '').match(/\[SUMMARY_ERRORS\]:\s*([^\n]+)/i);
         const fixedTrapsMatch = (ocrAnalysis || '').match(/\[FIXED_TRAPS\]:\s*([^\n]+)/i);
@@ -9729,7 +10026,10 @@ ${cardTasks ? `ЭТАЛОННЫЕ ЗАДАНИЯ/ОТВЕТЫ К НАШЕМУ У
           }
         }
 
-        const studentOcrMsg = `📸 *Фото тетрадки принято и зачтено, ${actor.name}!* 🌟\n📊 *Готовность ДЗ: ${updatedProg.pct}%* | 🔥 *Серия: ${newStreak} (+15 XP)*\n\n🤖 *Разбор твоего письменного ДЗ:*\n${finalOcrText}\n\n👇 *Кнопка «✅ Я сделал(а) ДЗ!» разблокирована — можешь нажимать её!*`;
+        const unlockFooter = updatedProg.canSubmit
+          ? `👇 *Порог 75% + фото тетрадки достигнут! ДЗ официально зачтено (🔥 серия: ${newStreak} ДЗ подряд)!*`
+          : `👇 *Фото тетрадки дало +55% (сейчас ${updatedProg.pct}% из 75%)!* Чтобы официально закрыть ДЗ и получить +1 к огоньку 🔥, пройди хотя бы 1 быструю разминку кнопкой ниже (*«🔤 5 слов»*, *«📖 Правило»* или *«📝 Тестик»* — всего 2 минуты, +20%)!`;
+        const studentOcrMsg = `📸 *Фото тетрадки принято и проверено, ${actor.name}!* 🌟\n📊 *Готовность ДЗ: ${updatedProg.pct}%* | 🔥 *Серия ДЗ: ${newStreak}*\n\n🤖 *Разбор твоего письменного ДЗ:*\n${finalOcrText}\n\n${unlockFooter}`;
         await bot.sendMessage(chatId, studentOcrMsg, {
           parse_mode: 'Markdown',
           reply_markup: buildStudentKeyboard(st, lastLs, chatId)
@@ -9783,13 +10083,13 @@ ${cardTasks ? `ЭТАЛОННЫЕ ЗАДАНИЯ/ОТВЕТЫ К НАШЕМУ У
       } else {
       activeVoiceChallenges.delete(String(chatId));
       schedulePersistBotSessions();
-      const newStreak = await incrementStudentStreakBot(st, actor);
       const lastLs = await getLatestLessonWithMaterials(st.id);
       const rawProg = getPracticeProgress(st.id, lastLs?.id, actor.tagKey);
       rawProg.completedSteps.grammar = true;
       const totalXp = addStudentXp(st.id, lastLs?.id, msg.from?.id || chatId, actor.name, 15, actor?.tagKey || '');
       const updatedProg = getHwCompletionSummary(st, lastLs, chatId, msg.from);
       if (lastLs) await persistHwProgressPercent(lastLs, updatedProg.pct, actor, st);
+      const newStreak = getActorStreakAndShieldsBot(st, null, actor).streak;
 
       const vcEvalPrompt = `Ты — добрый, вдохновляющий детский преподаватель английского для ${actor.name} (${st.grade || 'школьник'}).
 Ученик проходил 15-секундный Голосовой челлендж (Speaking Challenge) по теме "${vcObj.topic}":
@@ -9837,12 +10137,12 @@ ${vcObj.challengeText}
 
       const lastLs = await getLatestLessonWithMaterials(st.id);
       if (isFinalTurn) {
-        const newStreak = await incrementStudentStreakBot(st, actor);
         const rawProg = getPracticeProgress(st.id, lastLs?.id, actor.tagKey);
         rawProg.completedSteps.grammar = true;
         const totalXp = addStudentXp(st.id, lastLs?.id, msg.from?.id || chatId, actor.name, 15, actor?.tagKey || '');
         const updatedProg = getHwCompletionSummary(st, lastLs, chatId, msg.from);
         if (lastLs) await persistHwProgressPercent(lastLs, updatedProg.pct, actor, st);
+        const newStreak = getActorStreakAndShieldsBot(st, null, actor).streak;
 
         const finishPrompt = `Ты завершаешь 3-ходовую мини-ролевку с учеником ${actor.name} по теме "${rpObj.topic}" (интересы: ${rpObj.interests}).
 Диалог:
@@ -9891,12 +10191,12 @@ ${rpObj.history.join('\n')}
       } else {
       activeStudentQuizzes.delete(String(chatId));
       schedulePersistBotSessions();
-      const newStreak = await incrementStudentStreakBot(st);
       const lastLs = await getLatestLessonWithMaterials(st.id);
-      const prog = getHwCompletionSummary(st, lastLs, chatId, msg.from);
-      prog.completedSteps.quiz = true;
+      const rawProgQ = getPracticeProgress(st.id, lastLs?.id, actor.tagKey);
+      rawProgQ.completedSteps.quiz = true;
       const updatedProg = getHwCompletionSummary(st, lastLs, chatId, msg.from);
       if (lastLs) await persistHwProgressPercent(lastLs, updatedProg.pct, actor, st);
+      const newStreak = getActorStreakAndShieldsBot(st, null, actor).streak;
 
       const evalPrompt = `Ученик ${actor.name} (${st.grade || ''}) решал твой мини-квиз по английскому:\nКВИЗ:\n${quizObj.quizText}\n\nОТВЕТЫ УЧЕНИКА:\n"${studentText}"\n\nПроверь ответы дружелюбно и понятно (обращайся напрямую к ученику ${actor.name} на "ты", до 800 символов): похвали за правильные ответы, мягко объясни ошибки и правило (если есть) и поздравь с серией 🔥 ${newStreak} выполненных заданий подряд!`;
       const evalRes = await executeFunctionCall('generate_lesson_plan', { prompt: evalPrompt });
@@ -10103,13 +10403,13 @@ ${extractAllLessonMaterials(lastLs, st).slice(0, 3500)}
 
     // СЦЕНАРИЙ Б: Ученик прислал ответы текстом или голосом (БЕЗ фото тетрадки)
     // Засчитываем как тренировку грамматики (+20%), проверяем ошибки, но для разблокировки «✅ Я сделал(а) ДЗ!» требуем 📸 фото тетрадки!
-    const newStreak = await incrementStudentStreakBot(st);
     const rawProg = getPracticeProgress(st.id, lastLs?.id, actor.tagKey);
     rawProg.completedSteps.grammar = true;
     const updatedProg = getHwCompletionSummary(st, lastLs, chatId, msg.from);
     if (lastLs) {
       await persistHwProgressPercent(lastLs, updatedProg.pct, actor, st);
     }
+    const newStreak = getActorStreakAndShieldsBot(st, null, actor).streak;
 
     const hasRealErrors = aiAnalysis?.errors_made && !/без существенных|ошибок нет|нет ошибок/i.test(aiAnalysis.errors_made);
     const warmupNote = aiAnalysis?.warmup_next_lesson || (hasRealErrors ? aiAnalysis.errors_made : '');
