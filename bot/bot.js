@@ -259,8 +259,8 @@ async function getTodayEvents() {
   const { data: events } = await db.from('events').select('*')
     .gte('start_at', start).lte('start_at', end).order('start_at');
   
-  // Also include lessons scheduled / conducted today!
-  const { data: lessons } = await db.from('lessons').select('*, students(*)')
+  // Also include lessons scheduled / conducted today (without downloading MB base64 homework blobs)!
+  const { data: lessons } = await db.from('lessons').select('id, date, topic, status, students(name)')
     .gte('date', start).lte('date', end).order('date');
 
   const lessonEvents = (lessons || []).map(l => ({
@@ -276,118 +276,13 @@ async function getTodayEvents() {
   return all;
 }
 
-async function getTutoringOperationalSnapshot() {
-  try {
-    const now = new Date();
-    const weekAhead = new Date(now.getTime() + 7 * 86400000);
-    const [{ data: sts }, { data: allLs }] = await Promise.all([
-      db.from('students').select('id, name, price'),
-      db.from('lessons').select('id, student_id, date, status, topic, paid, homework').order('date', { ascending: false }).limit(80)
-    ]);
-    const stMap = new Map((sts || []).map(s => [s.id, s]));
-
-    // 1. Запланированные уроки на 7 дней без готовой темы или материалов
-    const unreadyLessons = (allLs || [])
-      .filter(l => l.status === 'Запланирован' && new Date(l.date) >= new Date(now.getTime() - 3600000) && new Date(l.date) <= weekAhead)
-      .filter(l => {
-        const hw = l.homework || '';
-        const hasTopic = !!(l.topic && l.topic.trim());
-        const hasMat = /\[(ПРЕЗЕНТАЦИЯ|ПРЕЗЕНТАЦИЯ_ТЕКСТ|ПРЕЗЕНТАЦИЯ_ФАЙЛ|СЦЕНАРИЙ_УРОКА|МАТЕРИАЛЫ)\]/i.test(hw);
-        return !hasTopic || !hasMat;
-      })
-      .map(l => ({
-        student: stMap.get(l.student_id)?.name || 'Ученик',
-        when: new Date(l.date).toLocaleString('ru-RU', { timeZone: 'Europe/Minsk', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
-      }));
-
-    // 2. Сданные ДЗ, ожидающие проверки учителем
-    const latestConductedBySt = new Map();
-    for (const l of (allLs || [])) {
-      if (l.status === 'Проведен' && !latestConductedBySt.has(l.student_id)) {
-        latestConductedBySt.set(l.student_id, l);
-      }
-    }
-    const awaitingCheck = [];
-    for (const [sid, l] of latestConductedBySt.entries()) {
-      const hw = l.homework || '';
-      const submitted = hw.includes('[ФОТО_ДЗ_СДАНО') || hw.includes('[ДЗ_СДАНО');
-      const checked = hw.includes('[ДЗ_ПРОВЕРЕНО]');
-      if (submitted && !checked) {
-        awaitingCheck.push({
-          student: stMap.get(sid)?.name || 'Ученик',
-          topic: (l.topic || 'Урок').replace(/_+/g, ' ').trim()
-        });
-      }
-    }
-
-    // 3. Неоплаченные проведённые уроки
-    let unpaidCount = 0;
-    let totalDebtByn = 0;
-    for (const l of (allLs || [])) {
-      if (l.status === 'Проведен' && !l.paid) {
-        unpaidCount++;
-        const m = (l.homework || '').match(/\[ЦЕНА_УРОКА:(\d+(?:\.\d+)?)\]/);
-        const price = m ? Number(m[1]) : (Number(stMap.get(l.student_id)?.price) || 0);
-        totalDebtByn += price;
-      }
-    }
-
-    return { unreadyLessons, awaitingCheck, unpaidCount, totalDebtByn };
-  } catch (e) {
-    return { unreadyLessons: [], awaitingCheck: [], unpaidCount: 0, totalDebtByn: 0 };
-  }
-}
-
-async function generateSmartPlanAdvice() {
-  const [todayTasks, overdue, upcoming, todayEvents, weekEvents, tutSnap] = await Promise.all([
-    getTasksDueToday(),
-    getOverdueTasks(),
-    getUpcomingDeadlines(7),
-    getTodayEvents(),
-    getUpcomingEvents(7),
-    getTutoringOperationalSnapshot()
-  ]);
-
-  const fmtT = t => `${t.priority || 'Средний'} | ${t.title}${t.deadline ? ' (до ' + t.deadline + ')' : ''}`;
-  const fmtE = e => `${new Date(e.start_at).toLocaleString('ru-RU', { timeZone: 'Europe/Minsk', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} — ${e.title}`;
-  const ctx = `
-СЕГОДНЯШНЯЯ ОБСТАНОВКА (Минск):
-- Встречи и уроки СЕГОДНЯ: ${todayEvents.length ? todayEvents.map(fmtE).join('; ') : 'нет'}
-- Встречи и уроки НА НЕДЕЛЕ (7 дней): ${weekEvents.length ? weekEvents.map(fmtE).join('; ') : 'нет'}
-- Задачи на сегодня: ${todayTasks.length ? todayTasks.map(fmtT).join('; ') : 'нет'}
-- Просроченные хвосты: ${overdue.length ? overdue.map(fmtT).join('; ') : 'нет'}
-- Задачи на неделю: ${upcoming.length ? upcoming.map(fmtT).join('; ') : 'нет'}
-- Репетиторство (операционка):
-  * Уроки без готовой темы/презентации: ${tutSnap.unreadyLessons.length ? tutSnap.unreadyLessons.map(u => `${u.student} (${u.when})`).join(', ') : 'все готовы'}
-  * Сданные ДЗ ждут проверки: ${tutSnap.awaitingCheck.length ? tutSnap.awaitingCheck.map(a => `${a.student} (${a.topic})`).join(', ') : 'нет'}
-  * Долги по оплате: ${tutSnap.unpaidCount} ур. на ${tutSnap.totalDebtByn} BYN
-
-Дай Игорю чёткий, живой, конкретный план-подсказку:
-1) 🎯 Главный фокус на ближайшие 2 часа (от чего отталкиваться прямо сейчас с учётом времени до встреч/уроков);
-2) 🔴 Что важно сделать сегодня в первую очередь vs ⚪ что второстепенное можно перенести;
-3) 🎓 Что сделать по английскому (какие уроки подготовить заранее, чьи ДЗ проверить, напомнить ли об оплате).
-Коротко, по делу, без звёздочек **!`;
-
-  try {
-    return await askAI('Дай точный план и совет, от чего отталкиваться и что делать сейчас по встречам, задачам и английскому', ctx, null, true, true);
-  } catch (e) {
-    const lines = ['💡 *Быстрый план действий:*'];
-    if (todayEvents.length) lines.push(`📅 Сегодня встречи/уроки: ${todayEvents.map(fmtE).join(', ')}`);
-    if (todayTasks.length) lines.push(`🎯 Задачи сегодня (${todayTasks.length}): ${todayTasks.slice(0, 3).map(t => t.title).join(', ')}`);
-    if (tutSnap.unreadyLessons.length) lines.push(`🎓 Подготовь тему/презентацию к: ${tutSnap.unreadyLessons.map(u => `${u.student} (${u.when})`).join(', ')}`);
-    if (tutSnap.awaitingCheck.length) lines.push(`📬 Проверь сданные ДЗ: ${tutSnap.awaitingCheck.map(a => a.student).join(', ')}`);
-    if (tutSnap.unpaidCount > 0) lines.push(`💳 Неоплаченных уроков: ${tutSnap.unpaidCount} (${tutSnap.totalDebtByn} BYN)`);
-    return lines.join('\n');
-  }
-}
-
 async function getUpcomingEvents(days = 7) {
   const minskDateStr = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Minsk' });
   const start = new Date(minskDateStr + 'T00:00:00.000+03:00');
   const end = new Date(start.getTime() + days * 24 * 60 * 60 * 1000);
   const { data: events } = await db.from('events').select('*')
     .gte('start_at', start.toISOString()).lte('start_at', end.toISOString()).order('start_at');
-  const { data: lessons } = await db.from('lessons').select('*, students(name)')
+  const { data: lessons } = await db.from('lessons').select('id, date, topic, status, students(name)')
     .gte('date', start.toISOString()).lte('date', end.toISOString()).neq('status', 'Отменен').order('date');
   const lessonEvents = (lessons || []).map(l => ({
     id: 'lesson_' + l.id,
@@ -404,17 +299,43 @@ async function getTutoringOperationalSnapshot() {
   try {
     const now = new Date();
     const weekAhead = new Date(now.getTime() + 7 * 86400000);
-    const [{ data: sts }, { data: allLs }] = await Promise.all([
-      db.from('students').select('id, name, price'),
-      db.from('lessons').select('id, student_id, date, status, topic, paid, homework').order('date', { ascending: false }).limit(80)
+    // 1. Быстрый запрос метаданных БЕЗ мегабайтных base64 карточек из homework
+    const [{ data: sts }, { data: allLsMeta }] = await Promise.all([
+      db.from('students').select('id, name, grade, price, active, schedule').order('name'),
+      db.from('lessons').select('id, student_id, date, status, topic, paid').order('date', { ascending: false }).limit(200)
     ]);
     const stMap = new Map((sts || []).map(s => [s.id, s]));
 
+    // Собираем ID только тех уроков, для которых нужны теги из homework (последний проведённый на ученика + неоплаченные + ближайшие 7 дней)
+    const latestConductedBySt = new Map();
+    const idsNeedingHw = new Set();
+    for (const l of (allLsMeta || [])) {
+      if (l.status === 'Проведен' && !latestConductedBySt.has(l.student_id)) {
+        latestConductedBySt.set(l.student_id, l);
+        idsNeedingHw.add(l.id);
+      }
+      if (l.status === 'Проведен' && !l.paid) {
+        idsNeedingHw.add(l.id);
+      }
+      if (l.status === 'Запланирован' && new Date(l.date) >= new Date(now.getTime() - 3600000) && new Date(l.date) <= weekAhead) {
+        idsNeedingHw.add(l.id);
+      }
+    }
+
+    const hwById = new Map();
+    if (idsNeedingHw.size > 0) {
+      const { data: hwRows } = await db.from('lessons').select('id, homework').in('id', Array.from(idsNeedingHw));
+      for (const r of (hwRows || [])) {
+        // Сразу отрезаем тяжёлый base64, оставляя только управляющие теги!
+        hwById.set(r.id, String(r.homework || '').replace(/data:[a-z0-9/+.-]+;base64,[A-Za-z0-9+/=]+/gi, ''));
+      }
+    }
+
     // 1. Запланированные уроки на 7 дней без готовой темы или материалов
-    const unreadyLessons = (allLs || [])
+    const unreadyLessons = (allLsMeta || [])
       .filter(l => l.status === 'Запланирован' && new Date(l.date) >= new Date(now.getTime() - 3600000) && new Date(l.date) <= weekAhead)
       .filter(l => {
-        const hw = l.homework || '';
+        const hw = hwById.get(l.id) || '';
         const hasTopic = !!(l.topic && l.topic.trim());
         const hasMat = /\[(ПРЕЗЕНТАЦИЯ|ПРЕЗЕНТАЦИЯ_ТЕКСТ|ПРЕЗЕНТАЦИЯ_ФАЙЛ|СЦЕНАРИЙ_УРОКА|МАТЕРИАЛЫ)\]/i.test(hw);
         return !hasTopic || !hasMat;
@@ -425,15 +346,9 @@ async function getTutoringOperationalSnapshot() {
       }));
 
     // 2. Сданные ДЗ, ожидающие проверки учителем
-    const latestConductedBySt = new Map();
-    for (const l of (allLs || [])) {
-      if (l.status === 'Проведен' && !latestConductedBySt.has(l.student_id)) {
-        latestConductedBySt.set(l.student_id, l);
-      }
-    }
     const awaitingCheck = [];
     for (const [sid, l] of latestConductedBySt.entries()) {
-      const hw = l.homework || '';
+      const hw = hwById.get(l.id) || '';
       const submitted = hw.includes('[ФОТО_ДЗ_СДАНО') || hw.includes('[ДЗ_СДАНО');
       const checked = hw.includes('[ДЗ_ПРОВЕРЕНО]');
       if (submitted && !checked) {
@@ -444,21 +359,63 @@ async function getTutoringOperationalSnapshot() {
       }
     }
 
-    // 3. Неоплаченные проведённые уроки
+    // 3. Неоплаченные проведённые уроки + живая сводка по каждому ученику для ИИ Игоря
     let unpaidCount = 0;
     let totalDebtByn = 0;
-    for (const l of (allLs || [])) {
-      if (l.status === 'Проведен' && !l.paid) {
-        unpaidCount++;
-        const m = (l.homework || '').match(/\[ЦЕНА_УРОКА:(\d+(?:\.\d+)?)\]/);
-        const price = m ? Number(m[1]) : (Number(stMap.get(l.student_id)?.price) || 0);
-        totalDebtByn += price;
+    const debtByStudent = new Map();
+    const lessonsCountByStudent = new Map();
+    for (const l of (allLsMeta || [])) {
+      if (l.status === 'Проведен') {
+        lessonsCountByStudent.set(l.student_id, (lessonsCountByStudent.get(l.student_id) || 0) + 1);
+        if (!l.paid) {
+          unpaidCount++;
+          const hw = hwById.get(l.id) || '';
+          const m = hw.match(/\[ЦЕНА_УРОКА:(\d+(?:\.\d+)?)\]/);
+          const price = m ? Number(m[1]) : (Number(stMap.get(l.student_id)?.price) || 0);
+          totalDebtByn += price;
+          const prevD = debtByStudent.get(l.student_id) || { count: 0, amount: 0 };
+          debtByStudent.set(l.student_id, { count: prevD.count + 1, amount: prevD.amount + price });
+        }
       }
     }
 
-    return { unreadyLessons, awaitingCheck, unpaidCount, totalDebtByn };
+    const studentLines = [];
+    for (const st of (sts || [])) {
+      if (st.active === false) continue;
+      const doss = parseStudentDossierBot(st);
+      const lastLs = latestConductedBySt.get(st.id);
+      const hw = lastLs ? (hwById.get(lastLs.id) || '') : '';
+      const pctM = hw.match(/\[ПРОГРЕСС_ДЗ:(\d+)%\]/);
+      const isChecked = hw.includes('[ДЗ_ПРОВЕРЕНО]');
+      const hasPhoto = hw.includes('[ФОТО_ДЗ_СДАНО]');
+      const pct = isChecked ? 100 : (pctM ? Number(pctM[1]) : (hasPhoto ? 100 : 0));
+      const isGroup = st.name.toLowerCase().includes('арина') && st.name.toLowerCase().includes('матвей');
+      let hwDesc = `${pct}%${isChecked ? ' (проверено ✅)' : (hasPhoto ? ' (фото сдано 📸)' : '')}`;
+      if (isGroup) {
+        const aPct = hw.match(/\[ПРОГРЕСС_АРИНА:(\d+)%\]/)?.[1] || (hw.includes('[ФОТО_ДЗ_СДАНО_АРИНА]') ? '100' : '0');
+        const mPct = hw.match(/\[ПРОГРЕСС_МАТВЕЙ:(\d+)%\]/)?.[1] || (hw.includes('[ФОТО_ДЗ_СДАНО_МАТВЕЙ]') ? '100' : '0');
+        hwDesc = `${pct}% (Арина: ${aPct}%${hw.includes('[ФОТО_ДЗ_СДАНО_АРИНА]') ? '📸' : ''}, Матвей: ${mPct}%${hw.includes('[ФОТО_ДЗ_СДАНО_МАТВЕЙ]') ? '📸' : ''})`;
+      }
+      const debt = debtByStudent.get(st.id) || { count: 0, amount: 0 };
+      const freshErr = formatFreshErrorsForParentBot(doss.errors);
+      const lastDateStr = lastLs ? new Date(lastLs.date).toLocaleDateString('ru-RU', { timeZone: 'Europe/Minsk' }) : '—';
+      studentLines.push(
+        `- ${st.name} (${st.grade || 'ученик'}, ставка ${st.price} BYN, всего проведено ${lessonsCountByStudent.get(st.id) || 0} ур.): ` +
+        `Последний урок ${lastDateStr} «${lastLs?.topic || '—'}» | Текущее ДЗ в ТГ: ${hwDesc} | Стрик: 🔥${doss.streak || 0} (Щиты: ${doss.shields ?? 1}/3) | ` +
+        `Оплата: ${debt.count > 0 ? `долг ${debt.count} ур. (${debt.amount} BYN)` : 'всё оплачено'} | ` +
+        `Актуальные ошибки: ${freshErr || 'нет активных ошибок'}`
+      );
+    }
+
+    return {
+      unreadyLessons,
+      awaitingCheck,
+      unpaidCount,
+      totalDebtByn,
+      studentsSummary: studentLines.join('\n')
+    };
   } catch (e) {
-    return { unreadyLessons: [], awaitingCheck: [], unpaidCount: 0, totalDebtByn: 0 };
+    return { unreadyLessons: [], awaitingCheck: [], unpaidCount: 0, totalDebtByn: 0, studentsSummary: '' };
   }
 }
 
@@ -485,6 +442,7 @@ async function generateSmartPlanAdvice() {
   * Уроки без готовой темы/презентации: ${tutSnap.unreadyLessons.length ? tutSnap.unreadyLessons.map(u => `${u.student} (${u.when})`).join(', ') : 'все готовы'}
   * Сданные ДЗ ждут проверки: ${tutSnap.awaitingCheck.length ? tutSnap.awaitingCheck.map(a => `${a.student} (${a.topic})`).join(', ') : 'нет'}
   * Долги по оплате: ${tutSnap.unpaidCount} ур. на ${tutSnap.totalDebtByn} BYN
+${tutSnap.studentsSummary ? `\nСВОДКА ПО УЧЕНИКАМ:\n${tutSnap.studentsSummary}` : ''}
 
 Дай Игорю чёткий, живой, конкретный план-подсказку:
 1) 🎯 Главный фокус на ближайшие 2 часа (от чего отталкиваться прямо сейчас с учётом времени до встреч/уроков);
@@ -4775,18 +4733,27 @@ async function executeFunctionCall(name, args) {
       }
       case 'get_student_memory': {
         const user = await getUser();
-        let q = db.from('students').select('*').eq('user_id', user.id);
-        if (args.student_name) q = q.ilike('name', `%${args.student_name}%`);
-        const { data: sts } = await q;
+        const { data: allSt } = await db.from('students').select('*').eq('user_id', user.id).order('name');
+        let sts = allSt || [];
+        if (args.student_name && String(args.student_name).trim()) {
+          const matched = matchStudent(sts, String(args.student_name).trim());
+          if (matched) {
+            sts = [matched];
+          } else {
+            const lowQ = String(args.student_name).trim().toLowerCase();
+            const stem = lowQ.length > 4 ? lowQ.slice(0, -2) : lowQ;
+            const filtered = sts.filter(s => s.name.toLowerCase().includes(stem));
+            if (filtered.length > 0) sts = filtered;
+          }
+        }
         const result = [];
-        for (const st of (sts || [])) {
+        for (const st of sts) {
           const dossier = parseStudentDossierBot(st);
-          // Грузим только последние 10 уроков и вырезаем мегабайтные base64-блоки из homework, чтобы ИИ никогда не упирался в лимит токенов даже при 1000+ уроках!
-          const { data: recentLessons } = await db.from('lessons')
-            .select('id, date, topic, status, paid, homework')
-            .eq('student_id', st.id)
-            .order('date', { ascending: false })
-            .limit(10);
+          // Полный список ВСЕХ тем уроков за всё время (без тяжёлых полей) + детали последних 8 уроков без base64
+          const [{ data: allTopicsMeta }, { data: recentLessons }] = await Promise.all([
+            db.from('lessons').select('date, topic, status, paid').eq('student_id', st.id).order('date', { ascending: false }).limit(150),
+            db.from('lessons').select('id, date, topic, status, paid, homework').eq('student_id', st.id).order('date', { ascending: false }).limit(8)
+          ]);
           const analytics = await buildStudentAnalyticsAndProgressReport(st, { forParent: false });
           const lightLessons = (recentLessons || []).map(l => ({
             date: l.date,
@@ -4795,6 +4762,9 @@ async function executeFunctionCall(name, args) {
             paid: l.paid,
             clean_homework: cleanHomeworkTextBot(l.homework || '').slice(0, 300)
           }));
+          const allTopicsChronology = (allTopicsMeta || []).map(l =>
+            `${new Date(l.date).toLocaleDateString('ru-RU', { timeZone: 'Europe/Minsk' })} [${l.status}${l.status === 'Проведен' ? (l.paid ? ', оплачен' : ', не оплачен') : ''}]: ${l.topic || 'Урок'}`
+          );
           result.push({
             name: st.name,
             grade: st.grade,
@@ -4804,11 +4774,13 @@ async function executeFunctionCall(name, args) {
               unit: dossier.unit,
               interests: dossier.interests,
               errors: (dossier.errors || '').slice(-500),
+              vocab_sample: (dossier.vocab || '').slice(0, 600),
               streak: dossier.streak,
               shields: dossier.shields
             },
             stats: analytics.stats,
             full_analytics_report: analytics.text,
+            all_lessons_history: allTopicsChronology,
             recent_lessons: lightLessons
           });
         }
