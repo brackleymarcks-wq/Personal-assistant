@@ -846,12 +846,19 @@ const TutoringPage = {
     document.getElementById('auto-schedule-btn')?.addEventListener('click', () => this.autoScheduleWeek());
     if (!this._focusBound) {
       this._focusBound = true;
-      window.addEventListener('focus', () => {
+      const canAutoRefresh = () => {
         const page = document.getElementById('tutoring-page');
-        if (page && !page.classList.contains('hidden')) {
-          this.load();
-        }
+        if (!page || page.classList.contains('hidden')) return false;
+        const openModals = ['student-modal', 'lesson-modal', 'hw-dispatcher-modal', 'payment-history-modal'];
+        if (openModals.some(id => { const el = document.getElementById(id); return el && !el.classList.contains('hidden'); })) return false;
+        return true;
+      };
+      window.addEventListener('focus', () => {
+        if (canAutoRefresh()) this.load();
       });
+      setInterval(() => {
+        if (!document.hidden && canAutoRefresh()) this.load();
+      }, 25000);
     }
   },
 
@@ -1012,17 +1019,17 @@ const TutoringPage = {
         let hwStatusHeaderRight = `<span style="font-size:11px;color:var(--text-muted);font-weight:600;">Нет активного ДЗ</span>`;
         if (lastHwLesson) {
           if (tel.isChecked) {
-            hwStatusHeaderRight = `<span style="font-size:11px;padding:2px 8px;border-radius:8px;background:rgba(16,185,129,0.14);color:var(--success);font-weight:700;border:1px solid rgba(16,185,129,0.25);">✅ Проверено • 100%</span>`;
+            hwStatusHeaderRight = `<span style="font-size:11.5px;padding:3px 9px;border-radius:8px;background:rgba(16,185,129,0.15);color:var(--success);font-weight:800;border:1px solid rgba(16,185,129,0.3);">✅ Проверено • 100%</span>`;
           } else if (tel.isDone || tel.hasPhoto) {
             hwStatusHeaderRight = `
               <div style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                <span style="font-size:11px;padding:2px 8px;border-radius:8px;background:rgba(59,130,246,0.13);color:#2563eb;font-weight:700;border:1px solid rgba(59,130,246,0.28);">${tel.hasPhoto ? '📸 Фото сдано' : '📬 Сдано'} • ${tel.pct}%</span>
-                <button type="button" class="btn btn-secondary btn-xs" style="font-size:10.5px;padding:2px 8px;height:22px;color:var(--success);border-color:rgba(16,185,129,0.35);background:rgba(16,185,129,0.08);font-weight:700;" onclick="event.stopPropagation(); TutoringPage.markPrevHwChecked('${lastHwLesson.id}')">✅ Зачесть</button>
+                <span style="font-size:11.5px;padding:3px 9px;border-radius:8px;background:rgba(59,130,246,0.14);color:#2563eb;font-weight:800;border:1px solid rgba(59,130,246,0.3);">${tel.hasPhoto ? '📸 Фото сдано' : '📬 Сдано'} • ${tel.pct}%</span>
+                <button type="button" class="btn btn-secondary btn-xs" style="font-size:10.5px;padding:2px 8px;height:23px;color:var(--success);border-color:rgba(16,185,129,0.35);background:rgba(16,185,129,0.08);font-weight:700;" onclick="event.stopPropagation(); TutoringPage.markPrevHwChecked('${lastHwLesson.id}')">✅ Зачесть</button>
               </div>`;
           } else if (tel.pct > 0 || tel.arinaPct > 0 || tel.matveyPct > 0) {
-            hwStatusHeaderRight = `<span style="font-size:11px;padding:2px 8px;border-radius:8px;background:rgba(245,158,11,0.15);color:#d97706;font-weight:700;border:1px solid rgba(245,158,11,0.28);">⏳ Выполняет в боте • ${tel.pct}%</span>`;
+            hwStatusHeaderRight = `<span style="font-size:11.5px;padding:3px 9px;border-radius:8px;background:rgba(245,158,11,0.16);color:#d97706;font-weight:800;border:1px solid rgba(245,158,11,0.32);">⏳ Выполнено: ${tel.pct}%</span>`;
           } else {
-            hwStatusHeaderRight = `<span style="font-size:11px;padding:2px 8px;border-radius:8px;background:var(--bg-hover);color:var(--text-secondary);font-weight:600;border:1px solid var(--border-light);">📭 Не приступал(а) • 0%</span>`;
+            hwStatusHeaderRight = `<span style="font-size:11.5px;padding:3px 9px;border-radius:8px;background:var(--bg-hover);color:var(--text-secondary);font-weight:700;border:1px solid var(--border-light);">📭 Выполнено: 0%</span>`;
           }
         }
 
@@ -1258,16 +1265,33 @@ const TutoringPage = {
           const lsTel = this.parseHomeworkBotTelemetry(ls.homework || '', studentName);
           const isDone = lsTel.isDone || lsTel.hasPhoto;
           const isChecked = lsTel.isChecked;
-          if (displayHomework || isDone || isChecked || lsTel.pct > 0) {
+          if (displayHomework || isDone || isChecked || lsTel.pct > 0 || lsTel.hasCards) {
+            const lsBarColor = isChecked
+              ? 'linear-gradient(90deg, #10b981, #059669)'
+              : (isDone ? 'linear-gradient(90deg, #3b82f6, #10b981)' : (lsTel.pct > 0 ? 'linear-gradient(90deg, #f59e0b, #ea580c)' : 'rgba(148,163,184,0.25)'));
             const photoOrProgBadge = isDone && !isChecked
-              ? `<span style="font-size:10px;background:rgba(59,130,246,0.15);color:#3b82f6;font-weight:700;padding:2px 6px;border-radius:6px;display:inline-flex;align-items:center;gap:2px;">${lsTel.hasPhoto ? '📸 Фото тетрадки проверено' : '📬 Сдано в ТГ'} (${lsTel.pct}%)</span><button class="btn btn-secondary btn-xs" style="font-size:10px;padding:2px 6px;color:var(--success);border-color:rgba(16,185,129,0.3);" onclick="event.stopPropagation(); TutoringPage.markPrevHwChecked('${ls.id}')">✅ Проверено</button>`
+              ? `<span style="font-size:10.5px;background:rgba(59,130,246,0.15);color:#2563eb;font-weight:800;padding:2px 7px;border-radius:6px;display:inline-flex;align-items:center;gap:3px;flex-shrink:0;">${lsTel.hasPhoto ? '📸 Фото сдано' : '📬 Сдано'} • ${lsTel.pct}%</span><button class="btn btn-secondary btn-xs" style="font-size:10px;padding:2px 6px;color:var(--success);border-color:rgba(16,185,129,0.3);flex-shrink:0;" onclick="event.stopPropagation(); TutoringPage.markPrevHwChecked('${ls.id}')">✅ Зачесть</button>`
               : (isChecked
-                  ? `<span style="font-size:10px;background:rgba(16,185,129,0.12);color:var(--success);font-weight:700;padding:2px 6px;border-radius:6px;">✅ Проверено${lsTel.hasPhoto ? ' 📸' : ''}</span>`
-                  : (lsTel.pct > 0 ? `<span style="font-size:10px;background:rgba(245,158,11,0.15);color:#d97706;font-weight:700;padding:2px 6px;border-radius:6px;">⏳ В ТГ: ${lsTel.pct}%</span>` : ''));
+                  ? `<span style="font-size:10.5px;background:rgba(16,185,129,0.13);color:var(--success);font-weight:800;padding:2px 7px;border-radius:6px;flex-shrink:0;">✅ Проверено • 100%${lsTel.hasPhoto ? ' 📸' : ''}</span>`
+                  : (lsTel.pct > 0
+                      ? `<span style="font-size:10.5px;background:rgba(245,158,11,0.16);color:#d97706;font-weight:800;padding:2px 7px;border-radius:6px;flex-shrink:0;">⏳ ДЗ в ТГ: ${lsTel.pct}%</span>`
+                      : `<span style="font-size:10.5px;background:var(--bg-hover);color:var(--text-secondary);border:1px solid var(--border-light);font-weight:700;padding:2px 7px;border-radius:6px;flex-shrink:0;">📭 ДЗ в ТГ: 0%</span>`));
+            const groupMini = lsTel.isGroup
+              ? `<span style="font-size:10.5px;color:var(--text-secondary);white-space:nowrap;">(👧 Арина: <b>${lsTel.arinaPct}%</b>${lsTel.arinaPhoto ? '📸' : ''} • 👦 Матвей: <b>${lsTel.matveyPct}%</b>${lsTel.matveyPhoto ? '📸' : ''})</span>`
+              : '';
             hwRow = `
-              <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;">
-                ${displayHomework ? `<i data-lucide="edit-3" style="width:12px;height:12px;"></i> <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${this.escapeHtml(displayHomework)}</span>` : ''}
-                ${photoOrProgBadge}
+              <div style="display:flex;flex-direction:column;gap:5px;margin-top:2px;">
+                <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+                  ${displayHomework ? `<i data-lucide="edit-3" style="width:12px;height:12px;flex-shrink:0;color:var(--accent);"></i> <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0;">${this.escapeHtml(displayHomework)}</span>` : ''}
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  ${photoOrProgBadge}
+                  <div title="Прогресс ДЗ в ТГ-боте: ${lsTel.pct}% (порог сдачи 75% + фото)" style="position:relative;width:84px;height:6px;border-radius:999px;background:rgba(148,163,184,0.2);overflow:hidden;flex-shrink:0;">
+                    <div style="height:100%;width:${Math.max(lsTel.pct > 0 ? 6 : 0, Math.min(100, lsTel.pct))}%;background:${lsBarColor};border-radius:999px;"></div>
+                    <div style="position:absolute;top:0;bottom:0;left:75%;width:1.5px;background:rgba(15,23,42,0.28);"></div>
+                  </div>
+                  ${groupMini}
+                </div>
               </div>
             `;
           }
@@ -1627,14 +1651,29 @@ const TutoringPage = {
     const telBox = document.getElementById('ls-bot-hw-telemetry-box');
     if (telBox) {
       const curStObj = this.students.find(s => s.id === document.getElementById('ls-student').value);
-      const tel = ls?.homework ? this.parseHomeworkBotTelemetry(ls.homework, curStObj?.name || '') : null;
-      if (tel && (tel.pct > 0 || tel.hasPhoto || tel.isDone || tel.isChecked || tel.feedbackBlocks.length > 0)) {
+      const tel = ls ? this.parseHomeworkBotTelemetry(ls.homework || '', curStObj?.name || '') : null;
+      if (tel && (displayHomework || tel.pct > 0 || tel.hasPhoto || tel.isDone || tel.isChecked || tel.hasCards || tel.feedbackBlocks.length > 0)) {
+        const modalBarGrad = tel.isChecked
+          ? 'linear-gradient(90deg, #10b981, #059669)'
+          : ((tel.isDone || (tel.hasPhoto && tel.pct >= 75)) ? 'linear-gradient(90deg, #3b82f6, #10b981)' : (tel.pct > 0 ? 'linear-gradient(90deg, #f59e0b, #ea580c)' : 'rgba(148,163,184,0.25)'));
         const groupHtml = tel.isGroup
-          ? `<div style="margin-top:6px;padding:6px 8px;border-radius:6px;background:rgba(255,255,255,0.6);display:flex;gap:12px;flex-wrap:wrap;font-size:11px;">
-               <span>👧 <b>Арина:</b> ${tel.arinaDone ? '📸 фото тетрадки проверено ✅' : `⏳ готовность ${tel.arinaPct}%`}</span>
-               <span>👦 <b>Матвей:</b> ${tel.matveyDone ? '📸 фото тетрадки проверено ✅' : `⏳ готовность ${tel.matveyPct}%`}</span>
+          ? `<div style="margin-top:8px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;font-size:11.5px;">
+               <div style="padding:7px 10px;border-radius:8px;background:var(--bg-surface);border:1px solid var(--border-light);">
+                 <div style="display:flex;justify-content:space-between;font-weight:700;margin-bottom:4px;"><span>👧 Арина</span><span>${tel.arinaPct}% ${tel.arinaPhoto ? '📸✅' : '🔒'}</span></div>
+                 <div style="height:6px;border-radius:999px;background:rgba(148,163,184,0.2);overflow:hidden;"><div style="height:100%;width:${Math.max(tel.arinaPct > 0 ? 6 : 0, tel.arinaPct)}%;background:${tel.arinaPhoto ? '#10b981' : '#f59e0b'};"></div></div>
+               </div>
+               <div style="padding:7px 10px;border-radius:8px;background:var(--bg-surface);border:1px solid var(--border-light);">
+                 <div style="display:flex;justify-content:space-between;font-weight:700;margin-bottom:4px;"><span>👦 Матвей</span><span>${tel.matveyPct}% ${tel.matveyPhoto ? '📸✅' : '🔒'}</span></div>
+                 <div style="height:6px;border-radius:999px;background:rgba(148,163,184,0.2);overflow:hidden;"><div style="height:100%;width:${Math.max(tel.matveyPct > 0 ? 6 : 0, tel.matveyPct)}%;background:${tel.matveyPhoto ? '#10b981' : '#f59e0b'};"></div></div>
+               </div>
              </div>`
-          : '';
+          : `<div style="margin-top:7px;display:flex;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--text-secondary);">
+               <span>🎛️ Интерактив в боте: <b>${tel.botPct}/60%</b></span>
+               <span>•</span>
+               <span>📸 Фото тетради: <b style="color:${tel.hasPhoto ? 'var(--success)' : 'var(--text-secondary)'};">${tel.hasPhoto ? 'Сдано ✅' : 'Ожидается 🔒'}</b></span>
+               <span>•</span>
+               <span>🏁 Порог 75%: <b>${(tel.isChecked || tel.isDone || (tel.hasPhoto && tel.pct >= 75)) ? 'Достигнут ✅' : 'Закрыт 🔒'}</b></span>
+             </div>`;
         const fbHtml = tel.feedbackBlocks.length > 0
           ? `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--bg-surface);border:1px solid var(--border-light);font-size:11px;white-space:pre-wrap;max-height:160px;overflow-y:auto;">
                <div style="font-weight:700;color:var(--accent);margin-bottom:4px;">🤖 Обратная связь (ОС) бота по фото тетрадки ученика:</div>
@@ -1642,11 +1681,15 @@ const TutoringPage = {
              </div>`
           : '';
         telBox.innerHTML = `
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span style="font-weight:700;color:${tel.hasPhoto || tel.isDone || tel.isChecked ? '#10b981' : '#2563eb'};">
-              ${tel.isChecked ? '✅ ДЗ проверено преподавателем' : (tel.hasPhoto ? '📸 Письменное ДЗ по фото тетрадки проверено и зачтено ботом!' : `📊 Прогресс выполнения ДЗ в Telegram: ${tel.pct}%`)}
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+            <span style="font-weight:800;font-size:12.5px;color:${tel.hasPhoto || tel.isDone || tel.isChecked ? '#10b981' : (tel.pct > 0 ? '#d97706' : 'var(--text-primary)')};">
+              ${tel.isChecked ? '✅ ДЗ проверено преподавателем' : (tel.hasPhoto ? '📸 Письменное ДЗ по фото тетрадки проверено ботом!' : (tel.pct > 0 ? '⏳ Ученик выполняет ДЗ в Telegram-боте' : '📭 ДЗ ожидает выполнения учеником в Telegram-боте'))}
             </span>
-            <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(59,130,246,0.15);color:#2563eb;">Готовность: ${tel.pct}%</span>
+            <span style="font-size:11.5px;font-weight:800;padding:2px 9px;border-radius:999px;background:${tel.pct >= 75 ? 'rgba(16,185,129,0.15)' : (tel.pct > 0 ? 'rgba(245,158,11,0.16)' : 'var(--bg-hover)')};color:${tel.pct >= 75 ? 'var(--success)' : (tel.pct > 0 ? '#d97706' : 'var(--text-secondary)')};">Выполнено: ${tel.pct}%</span>
+          </div>
+          <div style="position:relative;height:9px;border-radius:999px;background:rgba(148,163,184,0.2);overflow:hidden;">
+            <div style="height:100%;width:${Math.max(tel.pct > 0 ? 5 : 0, Math.min(100, tel.pct))}%;background:${modalBarGrad};border-radius:999px;transition:width 0.3s ease;"></div>
+            <div title="Порог сдачи ДЗ: 75% + фото тетради" style="position:absolute;top:0;bottom:0;left:75%;width:2px;background:rgba(15,23,42,0.3);"></div>
           </div>
           ${groupHtml}
           ${fbHtml}
@@ -2621,9 +2664,12 @@ const TutoringPage = {
       .replace(/\[\/?(ПРЕЗЕНТАЦИЯ_?ТЕКСТ|ПРЕЗЕНТАЦИЯ_?ФАЙЛ|ПРЕЗЕНТАЦИЯ|ДЕБРИФИНГ|КАРТОЧКИ_?ДЗ|СЦЕНАРИЙ_?УРОКА|КАСТОМНЫЙ_?ОТЧЕТ|ОТЧЕТ_?РОДИТЕЛЮ|МАТЕРИАЛЫ|ОС_ПО_ФОТО[A-ZА-Я0-9_]*)\]/gi, '')
       .replace(/\[(ДЗ_ПРОВЕРЕНО[A-ZА-Я0-9_]*|ДЗ_СДАНО[A-ZА-Я0-9_]*|ФОТО_ДЗ_СДАНО[A-ZА-Я0-9_]*|ФОТО_ФАЙЛ[A-ZА-Я0-9_]*:[^\]]+|ОТПРАВИТЬ[A-ZА-Я0-9_]*|ПЕРЕНЕСЕН[A-ZА-Я0-9_]*|АНОНС[A-ZА-Я0-9_]*|ПРОГРЕСС[A-ZА-Я0-9_]*:[^\]]+)\]/gi, '')
       .replace(/\[([A-ZА-Я0-9_]{3,}):[^\]]+\]/g, '')
-      // 4. Answers / Teacher keys / base64
+      // 4. Answers / Teacher keys / base64 / raw markdown ### & ---
       .replace(/(?:🔑|🎯)?\s*(?:КЛЮЧИ|ОТВЕТЫ)\s+ДЛЯ\s+(?:ПРЕПОДАВАТЕЛЯ|УЧИТЕЛЯ)[\s\S]*$/gi, '')
       .replace(/data:(image|application)\/[^;]+;base64,[A-Za-z0-9+/=]+/g, '')
+      .replace(/(?:^|\n)\s*-{3,}\s*(?=\n|$)/g, '\n')
+      .replace(/^\s*#{1,6}\s+/gm, '')
+      .replace(/\s+---\s+#{1,6}\s+/g, '\n\n')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
   },
@@ -2698,6 +2744,7 @@ const TutoringPage = {
     vocab = '',
     cards = [],
     streak = 0,
+    telemetry = null,
     customReportText = ''
   }) {
     const timeNow = new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
@@ -2790,8 +2837,12 @@ const TutoringPage = {
         </div>
 
         <div style="margin-top:8px;display:flex;flex-direction:column;gap:5px;">
-          <div style="background:#2e3c4d;border-radius:8px;padding:7px;text-align:center;font-size:11px;font-weight:600;color:#fff;cursor:default;">
-            🔒 Сдать ДЗ (0% — пришли 📸 фото тетради!)
+          <div style="background:${telemetry && (telemetry.isChecked || telemetry.isDone || (telemetry.hasPhoto && telemetry.pct >= 75)) ? '#065f46' : '#2e3c4d'};border-radius:8px;padding:7px;text-align:center;font-size:11px;font-weight:600;color:#fff;cursor:default;">
+            ${telemetry && (telemetry.isChecked || telemetry.isDone)
+              ? `✅ ДЗ сдано (${telemetry.pct || 100}% • фото тетради проверено!)`
+              : (telemetry && telemetry.hasPhoto && telemetry.pct >= 75
+                  ? `✅ Я сделал(а) ДЗ! (${telemetry.pct}% • фото принято)`
+                  : `🔒 Сдать ДЗ (${telemetry ? telemetry.pct : 0}% — ${telemetry && telemetry.hasPhoto ? 'добери 75% в боте!' : 'пришли 📸 фото тетради!'})`)}
           </div>
           <div style="display:flex;gap:5px;">
             <div style="flex:1;background:#2e3c4d;border-radius:8px;padding:7px;text-align:center;font-size:11px;color:#93c5fd;cursor:default;">📖 Правило урока</div>
@@ -2826,6 +2877,8 @@ const TutoringPage = {
     const topic = document.getElementById('ls-topic')?.value || '';
     const hwText = document.getElementById('ls-homework')?.value || '';
     const dossier = this.parseStudentDossier(st);
+    const curLesson = this.currentLessonId ? this.lessons.find(l => String(l.id) === String(this.currentLessonId)) : null;
+    const liveTel = curLesson ? this.parseHomeworkBotTelemetry(curLesson.homework || '', st.name) : null;
     container.innerHTML = this.renderTelegramPreviewBubble({
       type: 'student',
       recipientName: st.name,
@@ -2833,7 +2886,8 @@ const TutoringPage = {
       cleanHw: this.cleanHomeworkText(hwText),
       vocab: '',
       cards: this.attachedCards || [],
-      streak: dossier.streak || 0
+      streak: dossier.streak || 0,
+      telemetry: liveTel
     });
   },
 
@@ -3539,6 +3593,7 @@ const TutoringPage = {
     const hwText = document.getElementById('hw-disp-text')?.value || '';
     const cleanHw = this.cleanHomeworkText(hwText);
     const dossier = this.parseStudentDossier(st);
+    const dispTel = this._currentDispatcherLesson ? this.parseHomeworkBotTelemetry(this._currentDispatcherLesson.homework || '', st.name) : null;
     container.innerHTML = this.renderTelegramPreviewBubble({
       type: 'student',
       recipientName: st.name,
@@ -3546,7 +3601,8 @@ const TutoringPage = {
       cleanHw: cleanHw,
       vocab: '',
       cards: this.dispatcherCards || [],
-      streak: dossier.streak || 0
+      streak: dossier.streak || 0,
+      telemetry: dispTel
     });
 
     const sendParentChecked = document.getElementById('hw-disp-send-parent')?.checked;
