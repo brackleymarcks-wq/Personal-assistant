@@ -467,7 +467,7 @@ const DB = {
   async createTransaction(tx) {
     const userId = Config.userId;
     const txData = {
-      date: new Date().toISOString().split('T')[0],
+      date: this.getMinskDateString(0),
       ...tx,
       user_id: userId
     };
@@ -607,9 +607,9 @@ const DB = {
     delete cleanUpdates.students;
     const { data, error } = await _supabase.from('lessons').update({ ...cleanUpdates, updated_at: new Date().toISOString() }).eq('id', id).select().maybeSingle();
     if (error) throw error;
-    if (!data) {
-      return await this.createLesson(cleanUpdates);
-    }
+    // Раньше при пустом результате здесь молча создавался НОВЫЙ урок — получались дубли уроков
+    // и падение insert (нет NOT NULL date при отметке оплаты). Теперь просто возвращаем null,
+    // а вызывающий код показывает «урок не найден — обновите страницу».
     return data;
   },
 
