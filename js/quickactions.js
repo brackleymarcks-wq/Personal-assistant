@@ -9,7 +9,9 @@ const QuickActions = {
     { id: 'nav_tasks', title: 'Перейти к Задачами', icon: '✅', action: () => App.navigateTo('tasks'), section: 'Навигация' },
     { id: 'nav_projects', title: 'Перейти к Проектам', icon: '📁', action: () => App.navigateTo('projects'), section: 'Навигация' },
     { id: 'nav_calendar', title: 'Перейти в Календарь', icon: '📅', action: () => App.navigateTo('calendar'), section: 'Навигация' },
-    { id: 'nav_gantt', title: 'Перейти в Диаграмму Ганта', icon: '📊', action: () => App.navigateTo('gantt'), section: 'Навигация' },
+    { id: 'nav_inbox', title: 'Перейти во Входящие', icon: '📥', action: () => App.navigateTo('inbox'), section: 'Навигация' },
+    { id: 'nav_chat', title: 'Перейти в Чат (ИИ)', icon: '💬', action: () => App.navigateTo('chat'), section: 'Навигация' },
+    { id: 'nav_settings', title: 'Настройки', icon: '⚙️', action: () => SettingsModule.open(), section: 'Навигация' },
     { id: 'nav_habits', title: 'Перейти к Привычкам', icon: '⭐', action: () => App.navigateTo('habits'), section: 'Навигация' },
     { id: 'nav_pomodoro', title: 'Перейти к Помодоро', icon: '🍅', action: () => App.navigateTo('pomodoro'), section: 'Навигация' },
     { id: 'nav_goals', title: 'Перейти к Целям', icon: '🎯', action: () => App.navigateTo('goals'), section: 'Навигация' },
@@ -17,9 +19,6 @@ const QuickActions = {
     { id: 'nav_notes', title: 'Перейти к Заметкам', icon: '📝', action: () => App.navigateTo('notes'), section: 'Навигация' },
     { id: 'nav_finances', title: 'Перейти к Финансам', icon: '💸', action: () => App.navigateTo('finances'), section: 'Навигация' },
     { id: 'nav_analytics', title: 'Перейти к Аналитике', icon: '📈', action: () => App.navigateTo('analytics'), section: 'Навигация' },
-    { id: 'nav_inbox', title: 'Перейти во Входящие', icon: '📥', action: () => App.navigateTo('inbox'), section: 'Навигация' },
-    { id: 'nav_chat', title: 'Перейти в Чат (ИИ)', icon: '💬', action: () => App.navigateTo('chat'), section: 'Навигация' },
-    { id: 'nav_settings', title: 'Настройки', icon: '⚙️', action: () => App.navigateTo('settings'), section: 'Навигация' },
 
     { id: 'create_task', title: 'Создать задачу', icon: '➕', action: () => { App.navigateTo('tasks'); setTimeout(() => TasksPage.openModal(), 100); }, section: 'Создание' },
     { id: 'create_project', title: 'Создать проект', icon: '➕', action: () => { App.navigateTo('projects'); setTimeout(() => ProjectsPage.openModal(), 100); }, section: 'Создание' },
@@ -63,9 +62,10 @@ const QuickActions = {
 
   bindEvents() {
     document.addEventListener('keydown', (e) => {
-      // Cmd+K or Ctrl+K
+      // Cmd+K or Ctrl+K — только одна палитра: если открыт CommandPalette, не открываем вторую
       if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
         e.preventDefault();
+        if (window.CommandPalette && CommandPalette.isOpen) return;
         this.toggle();
       }
 
@@ -185,7 +185,7 @@ const QuickActions = {
     const note = prompt('Новая мысль или задача во входящие:');
     if (note && note.trim()) {
       try {
-        await DB.createInboxItem(note.trim());
+        await DB.addToInbox(note.trim());
         UI.toast('Добавлено во Входящие', 'success');
         if (App.currentPage === 'inbox') InboxPage.load();
         if (App.currentPage === 'dashboard') DashboardPage.load();

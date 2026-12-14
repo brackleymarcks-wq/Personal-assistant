@@ -167,8 +167,9 @@ window.PeekView = {
     const contentParts = (note.content || '').split('\\n\\n===AI_CHAT_START===\\n');
     const contentText = contentParts[0] || '*Пусто*';
     
-    // Convert markdown to HTML then parse Obsidian links
-    const rawHtml = window.marked ? marked.parse(contentText) : this.esc(contentText);
+    // Convert markdown to HTML then parse Obsidian links (sanitize: marked пропускает сырой HTML)
+    const parsedHtml = window.marked ? marked.parse(contentText) : this.esc(contentText);
+    const rawHtml = window.DOMPurify ? DOMPurify.sanitize(parsedHtml) : parsedHtml;
     const contentHtml = this.parseLinks(rawHtml, true);
 
     this.body.innerHTML = `

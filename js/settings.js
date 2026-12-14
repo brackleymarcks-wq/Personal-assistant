@@ -8,6 +8,8 @@ const SettingsModule = {
 
   async open() {
     this.settings = await DB.getSettings() || {};
+    // Сбрасываем на первую вкладку и синхронизируем подсветку — иначе контент одной вкладки, а активный таб другой
+    this.currentTab = 'system';
     this.renderModal();
     document.getElementById('settings-modal').classList.remove('hidden');
   },
@@ -16,12 +18,14 @@ const SettingsModule = {
     this.renderTabContent();
 
     document.querySelectorAll('.settings-tab').forEach(tab => {
-      tab.addEventListener('click', () => {
+      tab.classList.toggle('active', tab.dataset.tab === this.currentTab);
+      // onclick= вместо addEventListener: при повторном открытии слушатели не накапливаются
+      tab.onclick = () => {
         document.querySelectorAll('.settings-tab').forEach(t => t.classList.remove('active'));
         tab.classList.add('active');
         this.currentTab = tab.dataset.tab;
         this.renderTabContent();
-      });
+      };
     });
 
     document.getElementById('settings-save').onclick = () => this.save();

@@ -15,10 +15,11 @@ window.CommandPalette = {
     
     if (!this.modal) return;
 
-    // Listen for Ctrl+K
+    // Listen for Ctrl+K — только одна палитра: если открыты QuickActions, не открываем вторую
     document.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.code === 'KeyK')) {
         e.preventDefault();
+        if (window.QuickActions && QuickActions.isOpen) return;
         this.toggle();
       }
       

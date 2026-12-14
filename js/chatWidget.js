@@ -417,7 +417,9 @@ window.ChatWidget = {
 
   renderMarkdown(text) {
     try {
-      return marked.parse(text, { breaks: true, gfm: true });
+      const html = marked.parse(text, { breaks: true, gfm: true });
+      // marked пропускает сырой HTML — санитайзим, чтобы ответ модели/заметка не исполнили скрипт
+      return window.DOMPurify ? DOMPurify.sanitize(html) : html;
     } catch {
       return this.escapeHtml(text).replace(/\\n/g, '<br>');
     }

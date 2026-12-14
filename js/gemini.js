@@ -560,14 +560,17 @@ async function executeFunctionCall(name, args) {
 const Gemini = {
   async buildSystemContext() {
     const settings = await DB.getSettings() || {};
-    let systemPrompt = window.SYSTEM_PROMPT || settings.system_prompt || '';
+    // Промт из настроек пользователя — высший приоритет; window.SYSTEM_PROMPT (вшитый) — фолбэк
+    let systemPrompt = settings.system_prompt || window.SYSTEM_PROMPT || '';
     let userContext = window.USER_CONTEXT || '';
 
     try {
-      const promptRes = await fetch('/SYSTEM_PROMPT.md');
-      if (promptRes.ok) systemPrompt = await promptRes.text();
-      
-      const ctxRes = await fetch('/CONTEXT.md');
+      // Относительные пути: работают и при деплое в подкаталог
+      if (!settings.system_prompt) {
+        const promptRes = await fetch('./SYSTEM_PROMPT.md');
+        if (promptRes.ok) systemPrompt = await promptRes.text();
+      }
+      const ctxRes = await fetch('./CONTEXT.md');
       if (ctxRes.ok) userContext = await ctxRes.text();
     } catch(e) {
       console.warn('Работаем без локального сервера, используем вшитые промты (file:// fallback)');
@@ -1343,7 +1346,8 @@ ${materialsBlock || 'Тема урока: "' + (currentLesson.topic || 'Общи
 
   async recognizeLessonImage(base64Image, studentCtx = {}) {
     const settings = await DB.getSettings();
-    const apiKey = Config.geminiKey || settings?.api_key || ['sk', 'or', 'v1', '27cfffe64ad5940f6cf1af24d3f49f7534521e407f1e39de3f269946fbea63ff'].join('-');
+    const apiKey = Config.geminiKey || settings?.api_key;
+    if (!apiKey) throw new Error('API ключ не настроен (Settings → API ключ).');
     const apiUrl = 'https://openrouter.ai/api/v1/chat/completions';
     const VISION_MODELS = [
       'nvidia/nemotron-3.5-super-vl:free',
@@ -1439,7 +1443,8 @@ ${studentInfo}
   async recognizeSlideBatch(slideImages = [], onProgress = null) {
     if (!Array.isArray(slideImages) || slideImages.length === 0) return [];
     const settings = await DB.getSettings();
-    const apiKey = Config.geminiKey || settings?.api_key || ['sk', 'or', 'v1', '27cfffe64ad5940f6cf1af24d3f49f7534521e407f1e39de3f269946fbea63ff'].join('-');
+    const apiKey = Config.geminiKey || settings?.api_key;
+    if (!apiKey) throw new Error('API ключ не настроен (Settings → API ключ).');
     const apiUrl = 'https://openrouter.ai/api/v1/chat/completions';
     const VISION_MODELS = [
       'nvidia/nemotron-3.5-super-vl:free',
@@ -1520,10 +1525,15 @@ ${studentInfo}
 
   async transcribeAudio(audioBlob) {
     const settings = await DB.getSettings();
-    const apiKey = settings?.api_key || Config.geminiKey;
+    const apiKey = settings?.groq_key || settings?.api_key || Config.geminiKey;
     const apiUrl = 'https://api.groq.com/openai/v1/audio/transcriptions';
 
     if (!apiKey) throw new Error('API ключ не настроен. Перейдите в настройки.');
+    // Groq принимает только свои ключи (gsk_...): ключ OpenRouter (sk-or-v1-...) даёт 401 —
+    // честно сообщаем, что в этом браузере голосовой ввод недоступен, вместо крипто-ошибки.
+    if (!apiKey.startsWith('gsk_')) {
+      throw new Error('Голосовой ввод недоступен: нужен ключ Groq (gsk_...), а указан ключ другой платформы.');
+    }
 
     const formData = new FormData();
     formData.append('file', audioBlob, 'audio.webm');

@@ -129,6 +129,13 @@ const App = {
     }
   },
 
+  setTheme(theme) {
+    // Раньше QuickActions вызывал несуществующий App.setTheme — палитра тем падала с TypeError
+    Config.save({ theme });
+    this.applyTheme();
+    UI.toast(`Тема оформления: ${this.getThemeLabel(theme)}`, 'info', 1500);
+  },
+
   showSetup() {
     document.getElementById('setup-screen').classList.remove('hidden');
     document.getElementById('main-layout').classList.add('hidden');
@@ -480,6 +487,15 @@ const App = {
         badge.style.display = urgent > 0 ? '' : 'none';
         badge.textContent = urgent;
       }
+      // Бейдж Входящих раньше не обновлялся никем — показываем число необработанных мыслей
+      try {
+        const inbox = await DB.getInbox(true);
+        const inboxBadge = document.getElementById('inbox-badge');
+        if (inboxBadge) {
+          inboxBadge.textContent = inbox.length;
+          inboxBadge.style.opacity = inbox.length > 0 ? '1' : '0';
+        }
+      } catch { }
     } catch { }
   },
 

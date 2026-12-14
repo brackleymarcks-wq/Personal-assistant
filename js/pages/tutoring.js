@@ -8,7 +8,7 @@ const TutoringPage = {
 
   render() {
     return `
-      <div class="tutoring-page" style="display:flex;flex-direction:column;height:100%;">
+      <div class="tutoring-page" id="tutoring-page" style="display:flex;flex-direction:column;height:100%;">
         <div class="page-header">
           <div>
             <div class="page-title" style="font-size:24px;font-weight:800;background:linear-gradient(90deg, var(--accent), var(--accent-vibrant));-webkit-background-clip:text;-webkit-text-fill-color:transparent;">Репетиторство 🇬🇧</div>
@@ -1259,7 +1259,8 @@ const TutoringPage = {
           const prevHwRaw = prevDoneLesson ? ((prevDoneLesson.homework || '').split('\\n[МАТЕРИАЛЫ]:')[0].trim()) : '';
           const prevHwChecked = prevHwRaw.includes('[ДЗ_ПРОВЕРЕНО]');
           const prevHwClean = this.cleanHomeworkText(prevHwRaw);
-          const hasLinks = displayMaterials.includes('http');
+          const hasLinks = /^https?:\/\//i.test(displayMaterials.trim());
+          const safeMaterialsUrl = hasLinks ? this.escapeHtml(displayMaterials.trim()) : '';
 
           let hwRow = '';
           const lsTel = this.parseHomeworkBotTelemetry(ls.homework || '', studentName);
@@ -1314,9 +1315,9 @@ const TutoringPage = {
                   ${ls.status === 'Запланирован' ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">
   <button class="btn btn-secondary btn-xs" style="font-size:10px;padding:3px 8px;color:#0d9488;border-color:rgba(13,148,136,0.35);background:rgba(13,148,136,0.06);" onclick="event.stopPropagation(); TutoringPage.launchPerplexity('${ls.student_id}', '${ls.id}')">🔮 В Perplexity</button>
   <button class="btn btn-secondary btn-xs" style="font-size:10px;padding:3px 8px;" onclick="event.stopPropagation(); TutoringPage.openZenBoard('${ls.id}')">🖥 Экран ученика</button>
-  ${hasLinks ? `<a href="${displayMaterials}" target="_blank" onclick="event.stopPropagation()" class="btn btn-secondary btn-xs" style="font-size:10px;padding:3px 8px;color:#0284c7;border-color:rgba(2,132,199,0.35);background:rgba(2,132,199,0.06);display:inline-flex;align-items:center;gap:3px;"><i data-lucide="presentation" style="width:11px;height:11px;"></i> Презентация</a>` : ''}
+  ${hasLinks ? `<a href="${safeMaterialsUrl}" target="_blank" rel="noopener" onclick="event.stopPropagation()" class="btn btn-secondary btn-xs" style="font-size:10px;padding:3px 8px;color:#0284c7;border-color:rgba(2,132,199,0.35);background:rgba(2,132,199,0.06);display:inline-flex;align-items:center;gap:3px;"><i data-lucide="presentation" style="width:11px;height:11px;"></i> Презентация</a>` : ''}
 </div>` : ''}
-                  ${displayMaterials ? `<div style="display:flex;align-items:center;gap:6px;color:var(--accent);"><i data-lucide="paperclip" style="width:12px;height:12px;"></i> <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${hasLinks ? `<a href="${displayMaterials}" target="_blank" onclick="event.stopPropagation()" style="color:var(--accent);text-decoration:underline;">Материалы прикреплены</a>` : this.escapeHtml(displayMaterials)}</span></div>` : ''}
+                  ${displayMaterials ? `<div style="display:flex;align-items:center;gap:6px;color:var(--accent);"><i data-lucide="paperclip" style="width:12px;height:12px;"></i> <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${hasLinks ? `<a href="${safeMaterialsUrl}" target="_blank" rel="noopener" onclick="event.stopPropagation()" style="color:var(--accent);text-decoration:underline;">Материалы прикреплены</a>` : this.escapeHtml(displayMaterials)}</span></div>` : ''}
                 </div>
               </div>
             </div>
@@ -1515,7 +1516,7 @@ const TutoringPage = {
     const modal = document.getElementById('lesson-modal');
     
     const sSelect = document.getElementById('ls-student');
-    sSelect.innerHTML = this.students.map(s => `<option value="${s.id}">${s.name}</option>`).join('');
+    sSelect.innerHTML = this.students.map(s => `<option value="${s.id}">${this.escapeHtml(s.name)}</option>`).join('');
     if (ls) sSelect.value = ls.student_id;
     else if (studentId) sSelect.value = studentId;
 
@@ -5676,7 +5677,7 @@ const TutoringPage = {
   },
 
   escapeHtml(str) {
-    return (str || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    return (str || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
   }
 };
 

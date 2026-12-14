@@ -11,7 +11,8 @@ const Config = {
       const local = JSON.parse(localStorage.getItem(CONFIG_KEY) || '{}');
       const env = window.ENV_CONFIG || {};
 
-      // FORCIBLY PREFER ENV CONFIG (so github_pat updates work instantly for all users)
+      // ENV_CONFIG (config-env.js) имеет приоритет над устаревшими ключами в localStorage,
+      // чтобы обновление ключей работало мгновенно без ручного сброса кеша браузера.
       const finalKey = env.geminiKey || local.geminiKey || '';
       const finalUrl = env.aiApiUrl || local.aiApiUrl || 'https://openrouter.ai/api/v1/chat/completions';
       const rawModel = env.aiModel || local.aiModel || 'nvidia/nemotron-3-ultra-550b-a55b:free';
@@ -24,6 +25,7 @@ const Config = {
         geminiKey: finalKey,
         aiApiUrl: finalUrl,
         aiModel: finalModel,
+        telegramBotUrl: local.telegramBotUrl || env.telegramBotUrl || 'https://assistante-theverysamesunday.amvera.io',
         userName: local.userName || env.userName || 'Пользователь',
         userId: local.userId || env.userId || null,
         theme: local.theme || env.theme || 'dark',
