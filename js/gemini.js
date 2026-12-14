@@ -323,6 +323,19 @@ const TOOLS = [
         required: ['new_instruction']
       }
     }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_tutoring_overview',
+      description: 'Получить полную сводку по всем ученикам английского языка: расписание, темы уроков, прогресс текущего ДЗ в Telegram-боте (%), стрики, ошибки, словарь и неоплаченные уроки (долги)',
+      parameters: {
+        type: 'object',
+        properties: {
+          student_name: { type: 'string', description: 'Имя или фамилия ученика (необязательно — если пусто, вернёт по всем ученикам)' }
+        }
+      }
+    }
   }
 ];
 
@@ -494,6 +507,46 @@ async function executeFunctionCall(name, args) {
         context.custom_instructions.push(args.new_instruction);
         await DB.saveSettings({ context });
         return { success: true, message: 'Новая инструкция сохранена в контексте пользователя' };
+      }
+      case 'get_tutoring_overview': {
+        const [students, lessons] = await Promise.all([DB.getStudents(), DB.getLessons()]);
+        const q = String(args?.student_name || '').trim().toLowerCase();
+        const stem = q.length > 4 ? q.slice(0, -2) : q;
+        const filteredSt = stem
+          ? (students || []).filter(s => s.name.toLowerCase().includes(stem))
+          : (students || []);
+        const targetList = filteredSt.length > 0 ? filteredSt : (students || []);
+        const overview = targetList.map(st => {
+          const stLessons = (lessons || []).filter(l => l.student_id === st.id).sort((a, b) => new Date(b.date) - new Date(a.date));
+          const conducted = stLessons.filter(l => l.status === 'Проведен');
+          const unpaid = conducted.filter(l => !l.paid);
+          const unpaidByn = unpaid.reduce((sum, l) => {
+            const m = (l.homework || '').match(/\[ЦЕНА_УРОКА:(\d+(?:\.\d+)?)\]/);
+            return sum + (m ? Number(m[1]) : (Number(st.price) || 0));
+          }, 0);
+          const lastLs = conducted[0] || stLessons[0] || null;
+          const hwRaw = lastLs?.homework || '';
+          const pct = hwRaw.includes('[ДЗ_ПРОВЕРЕНО]') ? 100 : (Number(hwRaw.match(/\[ПРОГРЕСС_ДЗ:(\d+)%\]/)?.[1]) || (hwRaw.includes('[ФОТО_ДЗ_СДАНО]') ? 100 : 0));
+          const doss = (window.TutoringPage && typeof TutoringPage.parseStudentDossier === 'function')
+            ? TutoringPage.parseStudentDossier(st)
+            : { schedule: st.schedule || '', errors: '', streak: 0, shields: 1 };
+          return {
+            name: st.name,
+            grade: st.grade,
+            price_byn: st.price,
+            schedule: doss.schedule,
+            streak: doss.streak,
+            shields: doss.shields,
+            active_errors: (doss.errors || '').slice(-400),
+            unpaid_lessons_count: unpaid.length,
+            unpaid_total_byn: unpaidByn,
+            latest_lesson_date: lastLs ? new Date(lastLs.date).toLocaleDateString('ru-RU', { timeZone: 'Europe/Minsk' }) : null,
+            latest_lesson_topic: lastLs?.topic || null,
+            current_hw_progress_pct: pct,
+            recent_topics: conducted.slice(0, 10).map(l => `${new Date(l.date).toLocaleDateString('ru-RU', { timeZone: 'Europe/Minsk' })}: ${l.topic}`)
+          };
+        });
+        return { success: true, students: overview };
       }
       default:
         return { success: false, error: `Неизвестная функция: ${name}` };
@@ -976,8 +1029,8 @@ ${materialsBlock || 'Тема урока: "' + (currentLesson.topic || 'Общи
 - НИКОГДА не пиши готовый перевод на английский или готовый ответ в скобках рядом с заданием! (Например, СТРОГО ЗАПРЕЩЕНО писать: «1. Я заправляю постель каждое утро. (I make my bed every morning.)» — это сразу выдаёт ученику готовый ответ! Если даёшь перевод — пиши ТОЛЬКО русское предложение!).
 - НЕ добавляй никаких ключей для преподавателя или готовых ответов! Задание читает сам ученик!
 - СТРОГО опирайся ТОЛЬКО на переданную тему ("${currentLesson.topic || ''}"), презентацию и сценарий ЭТОГО урока! Никакой левой грамматики!
-- Запрещены методические термины для учителей: «орально», «дебрифинг», «алгоритм», «тренажёр X vs Y», «ключи для учителя»!
-- КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНЫ таблицы markdown (|---|---|) и звёздочки markdown (** или *). Оформляй эмодзи, нумерацией (1, 2, 3...) и абзацами.`;
+- Запрещены методические термины для учителей: «орально», «дебрифинг», «алгоритм», «тренажёр X vs Y», «ключи для учителя», «квантификатор» (пиши просто: «слово количества» или «правильное слово»)! НИКОГДА не смешивай английские и русские буквы внутри одного слова!
+- КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНЫ таблицы markdown (|---|---|), заголовки ###, разделители --- и звёздочки markdown (** или *). Оформляй эмодзи, нумерацией (1, 2, 3...) и абзацами.`;
     } else if (mode === 'lesson_announcement') {
       const timeStr = currentLesson.date ? new Date(currentLesson.date).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '17:00';
       const dateStr = currentLesson.date ? new Date(currentLesson.date).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' }) : 'сегодня';

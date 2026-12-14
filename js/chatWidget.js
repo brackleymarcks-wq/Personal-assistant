@@ -102,6 +102,51 @@ window.ChatWidget = {
   },
 
   async startRecording() {
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const activeKey = (window.Config && Config.geminiKey) || '';
+    // Используем встроенное браузерное распознавание речи, если ключ от OpenRouter (sk-or-v1-...), чтобы микрофон работал мгновенно и без ошибки 401 от Groq
+    if (SpeechRec && (!activeKey || activeKey.startsWith('sk-or-'))) {
+      try {
+        const rec = new SpeechRec();
+        rec.lang = 'ru-RU';
+        rec.continuous = false;
+        rec.interimResults = false;
+        const micBtn = document.getElementById('global-chat-mic');
+        rec.onstart = () => {
+          this.isRecording = true;
+          if (micBtn) micBtn.classList.add('recording');
+          UI.toast('🎤 Слушаю... говорите', 'info');
+        };
+        rec.onresult = (event) => {
+          const transcript = event.results?.[0]?.[0]?.transcript?.trim() || '';
+          if (transcript) {
+            const input = document.getElementById('global-chat-input');
+            input.value += (input.value ? ' ' : '') + transcript;
+            input.style.height = 'auto';
+            input.style.height = Math.min(input.scrollHeight, 120) + 'px';
+            document.getElementById('global-chat-send').disabled = false;
+            this.sendMessage();
+          }
+        };
+        rec.onerror = (ev) => {
+          this.isRecording = false;
+          if (micBtn) micBtn.classList.remove('recording');
+          if (ev.error !== 'no-speech' && ev.error !== 'aborted') {
+            UI.toast('Ошибка голосового ввода: ' + ev.error, 'warning');
+          }
+        };
+        rec.onend = () => {
+          this.isRecording = false;
+          this._speechRec = null;
+          if (micBtn) micBtn.classList.remove('recording');
+        };
+        this._speechRec = rec;
+        rec.start();
+        return;
+      } catch (srErr) {
+        console.warn('SpeechRecognition fallback to MediaRecorder:', srErr);
+      }
+    }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       this.mediaRecorder = new MediaRecorder(stream);
@@ -162,6 +207,12 @@ window.ChatWidget = {
   },
 
   stopRecording() {
+    if (this._speechRec) {
+      try { this._speechRec.stop(); } catch (_) {}
+      this._speechRec = null;
+      this.isRecording = false;
+      return;
+    }
     if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
       this.mediaRecorder.stop();
       this.isRecording = false;
@@ -257,7 +308,18 @@ window.ChatWidget = {
       }
     }
     
-    // You can add more context rules here (e.g., active task, etc.)
+    // 4. Tutoring page live context (students, HW progress, unpaid lessons)
+    else if (typeof TutoringPage !== 'undefined' && Array.isArray(TutoringPage.students) && TutoringPage.students.length > 0) {
+      const stLines = TutoringPage.students.map(s => {
+        const doss = TutoringPage.parseStudentDossier ? TutoringPage.parseStudentDossier(s) : {};
+        const unpaid = (TutoringPage.lessons || []).filter(l => l.student_id === s.id && l.status === 'Проведен' && !l.paid).length;
+        const lastLs = (TutoringPage.lessons || []).filter(l => l.student_id === s.id && l.status === 'Проведен').sort((a, b) => new Date(b.date) - new Date(a.date))[0];
+        const tel = (lastLs && TutoringPage.parseHomeworkBotTelemetry) ? TutoringPage.parseHomeworkBotTelemetry(lastLs.homework || '', s.name) : { pct: 0 };
+        return `- ${s.name} (${s.grade || ''}, ${s.price} BYN): тема "${lastLs?.topic || '—'}", ДЗ в ТГ ${tel.pct}%, стрик 🔥${doss.streak || 0}, неоплачено ур.: ${unpaid}`;
+      }).join('\n');
+      contextStr += `[КОНТЕКСТ РЕПЕТИТОРСТВА:\n${stLines}\n]\n\n`;
+    }
+    
     return contextStr;
   },
 

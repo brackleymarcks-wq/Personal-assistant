@@ -2489,9 +2489,14 @@ const TutoringPage = {
       ? debText.slice(0, 220) + (debText.length > 220 ? '...' : '')
       : `Активно поработали по теме «${cleanTopic}», потренировали ключевую лексику и разговорные конструкции.`;
 
+    const nowMinskIso = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Minsk' });
+    const lsMinskIso = ls?.date ? new Date(ls.date).toLocaleDateString('sv-SE', { timeZone: 'Europe/Minsk' }) : nowMinskIso;
+    const isLessonToday = !ls?.date || lsMinskIso === nowMinskIso;
     const dayIntro = (!dateStr || dateStr === 'сегодня')
       ? `Сегодня провели занятие по английскому с *${stNameWith}*.`
-      : `Сегодня (${dateStr}) провели занятие по английскому с *${stNameWith}*.`;
+      : (isLessonToday
+          ? `Сегодня (${dateStr}) провели занятие по английскому с *${stNameWith}*.`
+          : `${dateStr.charAt(0).toUpperCase() + dateStr.slice(1)} провели занятие по английскому с *${stNameWith}*.`);
 
     const lines = [
       greeting,

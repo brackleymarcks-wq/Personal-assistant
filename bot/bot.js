@@ -3523,15 +3523,11 @@ async function processLessonQueues() {
             const kb = buildParentKeyboard(pls.students.id);
             const pIds = (doss.parentTgId || '').split(',').map(s => s.trim()).filter(Boolean);
             for (const pid of pIds) {
-              await bot.sendMessage(pid, customReport, { parse_mode: 'Markdown', reply_markup: { inline_keyboard: kb } }).catch(() => {
-                return bot.sendMessage(pid, customReport, { reply_markup: { inline_keyboard: kb } });
-              });
+              await sendCleanMessage(pid, customReport, { reply_markup: { inline_keyboard: kb } }).catch(() => {});
             }
             if (adminId) {
-              const adminRepHeader = `👀 *[Копия для преподавателя — так это видит родитель ${pls.students.name} в Telegram]:*\n\n`;
-              await bot.sendMessage(adminId, adminRepHeader + customReport, { parse_mode: 'Markdown', reply_markup: { inline_keyboard: kb } }).catch(() => {
-                return bot.sendMessage(adminId, adminRepHeader + customReport, { reply_markup: { inline_keyboard: kb } });
-              });
+              const adminRepHeader = `👀 [Копия для преподавателя — так это видит родитель ${pls.students.name} в Telegram]:\n\n`;
+              await sendCleanMessage(adminId, adminRepHeader + customReport, { reply_markup: { inline_keyboard: kb } }).catch(() => {});
             }
           } else {
             await sendParentLessonReportBot(pls.students, { ...pls, homework: cleanedHw });
@@ -6892,57 +6888,71 @@ ${materialsText || `Тема: "${lastLs?.topic || 'English Verbs'}"`}
       }
       if (!st) return bot.answerCallbackQuery(query.id, { text: 'Профиль не найден', show_alert: true });
 
+      const isParentRuleCaller = !!(await findParentByTgChatId(chatId));
       const actor = resolveStudentActor(st, chatId, query.from);
       await bot.answerCallbackQuery(query.id, { text: `📖 Ищу полное правило в академических пособиях для ${actor.name}...` });
       const doss = parseStudentDossierBot(st);
       const lastLs = await getLatestLessonWithMaterials(st.id);
-      const materialsText = extractAllLessonMaterials(lastLs, st);
-      const topic = ((lastLs?.topic || '') + ' ' + (lastLs?._mergedTopic || '') + ' ' + (st.name || '')).toLowerCase();
-      const textContent = (materialsText + ' ' + (doss.errors || '')).toLowerCase();
+      const curTopicOnly = ((lastLs?.topic || '') + ' ' + (lastLs?._mergedTopic || '')).toLowerCase();
+      const curSlidesOnly = ((lastLs?._mergedPresText || '') + ' ' + (lastLs?._mergedScenario || '')).slice(0, 4000).toLowerCase();
 
       let ruleTitle = lastLs?.topic ? `📖 Правило урока: ${lastLs.topic}` : '📖 Грамматическое правило урока';
       let ruleFocus = lastLs?.topic
-        ? `проанализируй ВСЕ слайды презентации и сценарий урока "${lastLs.topic}" и выдели САМУЮ ВАЖНУЮ грамматику, формулы и правила этого урока`
+        ? `проанализируй ВСЕ слайды презентации и сценарий урока "${lastLs.topic}" и выдели САМУЮ ВАЖНУЮ грамматику, формулы и правила ИМЕННО ЭТОГО урока`
         : 'выдели ключевое грамматическое правило прошедшего урока из презентации и сценария';
-      if (topic.includes('too') && topic.includes('enough') || (textContent.includes('too +') && textContent.includes('enough'))) {
+
+      if (/\bboth\b|\beither\b|\bneither\b/.test(curTopicOnly) || (/\bboth\b/.test(curSlidesOnly) && /\bneither\b/.test(curSlidesOnly))) {
+        ruleTitle = '📖 Правило урока: Конструкции both / either / neither';
+        ruleFocus = 'конструкции both (оба — глагол во мн.ч., both...and), either (любой из двух — ед.ч., either...or) и neither (ни один из двух — уже отрицание без not, ед.ч., neither...nor)';
+      } else if (curTopicOnly.includes('past continuous') || (curSlidesOnly.includes('past continuous') && !curTopicOnly.includes('present'))) {
+        ruleTitle = '📖 Правило урока: Past Continuous vs Past Simple (was/were + V-ing)';
+        ruleFocus = 'Past Continuous (длительный процесс в прошлом: was/were + V-ing) vs Past Simple (короткое завершённое действие: V2/-ed) и связки while (процесс) / when (прерывание)';
+      } else if ((curTopicOnly.includes('too') && curTopicOnly.includes('enough')) || (curSlidesOnly.includes('too +') && curSlidesOnly.includes('enough'))) {
         ruleTitle = '📖 Правило урока: Конструкции too и enough (слишком / достаточно)';
-        ruleFocus = 'too + прилагательное (до прилагательного, мешает задаче) vs прилагательное + enough / enough + существительное, отрицание not + прил + enough, запрет на too much expensive';
-      } else if (topic.includes('must') || topic.includes('have to') || textContent.includes("mustn't") || textContent.includes("don't have to")) {
+        ruleFocus = 'too + прилагательное (слишком, мешает задаче) vs прилагательное + enough / enough + существительное, отрицание not + прил + enough, запрет на too much expensive';
+      } else if (/canteen|quantif|a few|a little|much\s*\/\s*many|исчисляем/.test(curTopicOnly) || (curSlidesOnly.includes('a few') && curSlidesOnly.includes('a little'))) {
+        ruleTitle = '📖 Правило урока: Слова количества (a few / few, a little / little, much / many)';
+        ruleFocus = 'исчисляемые и неисчисляемые продукты: разница a few (несколько, хватит) vs few (мало, не хватает), a little (немного, хватит) vs little (мало), much / many / a lot of';
+      } else if (curTopicOnly.includes('must') || curTopicOnly.includes('have to')) {
         ruleTitle = '📖 Правило урока: Модальные глаголы must / have to / mustn\'t / don\'t have to';
-        ruleFocus = 'разница must (личная обязанность) и have to / has to (внешнее правило), жёсткий запрет mustn\'t vs необязательность don\'t/doesn\'t have to';
-      } else if (topic.includes('present perfect continuous') || textContent.includes('have been')) {
-        ruleTitle = '📖 Правило урока: Present Perfect Continuous vs Present Perfect';
-        ruleFocus = 'Present Perfect Continuous (have/has been + V-ing — процесс/длительность) vs Present Perfect (have/has + V3 — результат/опыт) и слова-маячки for, since';
-      } else if (topic.includes('present perfect') || textContent.includes('present perfect')) {
+        ruleFocus = 'разница must и have to / has to, жёсткий запрет mustn\'t vs отсутствие необходимости don\'t/doesn\'t have to';
+      } else if (curTopicOnly.includes('present perfect continuous')) {
+        ruleTitle = '📖 Правило урока: Present Perfect Continuous (have/has been + V-ing)';
+        ruleFocus = 'Present Perfect Continuous (have/has been + V-ing — длительность процесса до настоящего момента) vs Present Perfect (результат) и маркеры for / since / how long';
+      } else if (curTopicOnly.includes('present perfect')) {
         ruleTitle = '📖 Правило урока: Present Perfect (have/has + V3) и слова-маячки';
-        ruleFocus = 'Present Perfect (have/has + 3-я форма глагола V3), разница have vs has, слова-спутники already, just, yet, ever, never, since, for и отличие от Past Simple';
-      } else if (topic.includes('past simple') || textContent.includes('past simple')) {
+        ruleFocus = 'Present Perfect (have/has + 3-я форма глагола V3), разница have vs has, слова-спутники already, just, yet, ever, never, been vs gone и отличие от Past Simple';
+      } else if (curTopicOnly.includes('past simple')) {
         ruleTitle = '📖 Правило урока: Past Simple (прошедшее время: V2 / -ed и did)';
-        ruleFocus = 'Past Simple: правильные (-ed и правила правописания) и неправильные (2-я форма) глаголы, глагол was/were, вопросы и отрицания с did/didn\'t + V1';
-      } else if (topic.includes('present simple') || (textContent.includes('present simple') && !textContent.includes('continuous'))) {
+        ruleFocus = 'Past Simple: правильные (-ed) и неправильные (2-я форма) глаголы, was/were, вопросы и отрицания с did/didn\'t + чистый глагол V1';
+      } else if (curTopicOnly.includes('present simple') || /[1-4]\s*кл/i.test(st.grade || '')) {
         ruleTitle = '📖 Правило урока: Present Simple (регулярные действия: V1 / -s, do / does)';
-        ruleFocus = 'Present Simple: окончание -s/-es для he/she/it, вопросы и отрицания с do/does/don\'t/doesn\'t, слова-маячки usually, every day, always';
-      } else if (topic.includes('местоимен') || topic.includes('pronoun') || topic.includes('whose') || topic.includes('owner') || topic.includes("'s") || textContent.includes('притяжательн')) {
+        ruleFocus = 'Present Simple: I/you/we/they + чистый глагол, he/she/it + окончание -s/-es, вопросы и отрицания с do/don\'t и does/doesn\'t (после doesn\'t глагол БЕЗ -s!), маячки usually, every day, always';
+      } else if (curTopicOnly.includes('местоимен') || curTopicOnly.includes('pronoun') || curTopicOnly.includes('whose') || curTopicOnly.includes('owner') || curTopicOnly.includes("'s")) {
         ruleTitle = '📖 Чей это предмет? Притяжательные местоимения (my, your, his, her, its, our, their) и \'s';
-        ruleFocus = 'притяжательные местоимения (my/mine, your/yours, his, her/hers, its, our/ours, their/theirs), вопрос Whose is it? и притяжательный падеж \'s / s\' (единственное и множественное число)';
-      } else if (topic.includes('сравнен') || topic.includes('compar')) {
+        ruleFocus = 'притяжательные местоимения (my, your, his, her, its, our, their), вопрос Whose is it? и притяжательный падеж \'s';
+      } else if (curTopicOnly.includes('сравнен') || curTopicOnly.includes('compar')) {
         ruleTitle = '📖 Степени сравнения прилагательных (Degrees of Comparison)';
-        ruleFocus = 'степени сравнения: короткие (-er / the -est + правописание), длинные (more / the most), исключения (good-better-best, bad-worse-worst, far)';
-      } else if (topic.includes('артикл') || topic.includes('article') || topic.includes(' the ')) {
-        ruleTitle = '📖 Артикли (the vs a/an vs нулевой артикль)';
-        ruleFocus = 'употребление артиклей a/an, the и нулевого артикля (включая географические названия, первое/повторное упоминание, неисчисляемые существительные)';
-      } else if (topic.includes('shopping') || topic.includes('магазин')) {
+        ruleFocus = 'степени сравнения: короткие (-er / the -est), длинные (more / the most), исключения (good-better-best, bad-worse-worst)';
+      } else if (curTopicOnly.includes('артикл') || curTopicOnly.includes('article')) {
+        ruleTitle = '📖 Артикли (a/an, the и нулевой артикль)';
+        ruleFocus = 'употребление артиклей a/an, the и нулевого артикля простыми словами';
+      } else if (curTopicOnly.includes('shopping') || curTopicOnly.includes('магазин')) {
         ruleTitle = '📖 Правила и разговорные фразы в магазине (Shopping)';
-        ruleFocus = 'фразы и грамматика в магазине: How much is/are...?, Can I have...?, I would like..., try it/them on, one/ones, исчисляемые/неисчисляемые';
+        ruleFocus = 'фразы и грамматика в магазине: How much is/are...?, Can I have...?, I would like..., try it/them on';
       }
 
       const { ruleText: rawText, academicRef } = await generateFullAcademicRuleExplanation(st, actor, lastLs, '', ruleFocus);
 
       const prog = getPracticeProgress(st.id, lastLs?.id, actor.tagKey);
-      prog.completedSteps.grammar = true;
-      addStudentXp(st.id, lastLs?.id, query.from?.id || chatId, actor.name, 10);
+      if (!isParentRuleCaller) {
+        prog.completedSteps.grammar = true;
+        addStudentXp(st.id, lastLs?.id, query.from?.id || chatId, actor.name, 10);
+      }
       const hwStatus = getHwCompletionSummary(st, lastLs, chatId, query.from);
-      await persistHwProgressPercent(lastLs, hwStatus.pct, actor, st);
+      if (!isParentRuleCaller) {
+        await persistHwProgressPercent(lastLs, hwStatus.pct, actor, st);
+      }
       const submitBtnLabel = hwStatus.canSubmit
         ? `✅ Я сделал(а) ДЗ! (Готово ${hwStatus.pct}% + 📸 фото)`
         : (!hwStatus.hasNotebookPhoto
@@ -7050,8 +7060,93 @@ ${materialsText || `Тема урока: "${lastLs?.topic || 'English'}"`}
       } catch (err) {}
 
       if (!Array.isArray(quizList) || quizList.length === 0) {
-        const topLow = ((lastLs?.topic || '') + ' ' + (lastLs?._mergedTopic || '') + ' ' + (st.name || '')).toLowerCase();
-        if (topLow.includes('местоимен') || topLow.includes('pronoun') || topLow.includes('whose') || topLow.includes('owner') || topLow.includes("'s")) {
+        const topLow = ((lastLs?.topic || '') + ' ' + (lastLs?._mergedTopic || '')).toLowerCase();
+        const isJuniorGrade = /[1-4]\s*кл/i.test(st.grade || '') || topLow.includes('present simple') || topLow.includes('helpers') || topLow.includes('my day');
+        if (isJuniorGrade) {
+          quizList = [
+            {
+              question: "1/3. Present Simple: They ___ the dishes after dinner.",
+              options: ["wash", "washes", "washing"],
+              correct_id: 0,
+              explanation: "С подлежащим They в Present Simple глагол остаётся без окончания -es: wash!"
+            },
+            {
+              question: "2/3. Present Simple: My brother ___ feed the cat in the morning.",
+              options: ["doesn't", "don't", "isn't"],
+              correct_id: 0,
+              explanation: "My brother = he (он), поэтому в отрицании используем doesn't!"
+            },
+            {
+              question: "3/3. Местоимения: We brush ___ teeth every morning.",
+              options: ["our", "my", "their"],
+              correct_id: 0,
+              explanation: "We (мы) -> наши зубы = our teeth!"
+            }
+          ];
+        } else if (/\bboth\b|\beither\b|\bneither\b/.test(topLow)) {
+          quizList = [
+            {
+              question: "1/3. ___ Lyra and Orin are loyal friends.",
+              options: ["Both", "Neither", "Either"],
+              correct_id: 0,
+              explanation: "Связка both ... and означает «и тот, и другой» (глагол во мн.ч. are)!"
+            },
+            {
+              question: "2/3. ___ cat likes cold water.",
+              options: ["Neither", "Both", "All"],
+              correct_id: 0,
+              explanation: "Neither уже несёт отрицание («ни один из двух») и требует глагол в ед.ч. (likes)!"
+            },
+            {
+              question: "3/3. You can choose ___ a hamster or a tortoise.",
+              options: ["either", "neither", "both"],
+              correct_id: 0,
+              explanation: "Связка either ... or означает «либо ... либо» (любой из двух)!"
+            }
+          ];
+        } else if (topLow.includes('past continuous')) {
+          quizList = [
+            {
+              question: "1/3. The detective ___ looking for clues at 5 p.m. yesterday.",
+              options: ["was", "were", "did"],
+              correct_id: 0,
+              explanation: "The detective (он = he) -> в Past Continuous используем was + V-ing!"
+            },
+            {
+              question: "2/3. While they were reading, the phone ___.",
+              options: ["rang", "was ringing", "rings"],
+              correct_id: 0,
+              explanation: "Короткое действие, прервавшее процесс, ставится в Past Simple: rang!"
+            },
+            {
+              question: "3/3. What ___ you doing when the rain started?",
+              options: ["were", "was", "did"],
+              correct_id: 0,
+              explanation: "С местоимением you в Past Continuous всегда используется were!"
+            }
+          ];
+        } else if (topLow.includes('canteen') || topLow.includes('too') || topLow.includes('enough') || topLow.includes('shop')) {
+          quizList = [
+            {
+              question: "1/3. There are ___ olives in the jar — just two or three.",
+              options: ["a few", "a little", "much"],
+              correct_id: 0,
+              explanation: "Olives — исчисляемые во мн.ч., поэтому «несколько» = a few!"
+            },
+            {
+              question: "2/3. How ___ cheese do we need for smazhanka?",
+              options: ["much", "many", "a few"],
+              correct_id: 0,
+              explanation: "Cheese — неисчисляемое слово, поэтому спрашиваем How much!"
+            },
+            {
+              question: "3/3. This soup is ___ hot to eat right now.",
+              options: ["too", "enough", "many"],
+              correct_id: 0,
+              explanation: "Too + прилагательное = «слишком горячий»!"
+            }
+          ];
+        } else if (topLow.includes('местоимен') || topLow.includes('pronoun') || topLow.includes('whose') || topLow.includes('owner') || topLow.includes("'s")) {
           quizList = [
             {
               question: "1/3. Look! This is Tom. It is ___ dog.",
@@ -7072,27 +7167,6 @@ ${materialsText || `Тема урока: "${lastLs?.topic || 'English'}"`}
               explanation: "Для неодушевленных предметов (house) притяжательное местоимение — Its (его крыша)!"
             }
           ];
-        } else if (topLow.includes('shop') || topLow.includes('магазин')) {
-          quizList = [
-            {
-              question: "1/3. ___ is this T-shirt? — It's 15 pounds.",
-              options: ["How much", "How many", "How old"],
-              correct_id: 0,
-              explanation: "О цене спрашиваем: How much is...?"
-            },
-            {
-              question: "2/3. Can I ___ this jacket on, please?",
-              options: ["try", "wear", "put"],
-              correct_id: 0,
-              explanation: "Примерить одежду — try on!"
-            },
-            {
-              question: "3/3. I'd like a kilo ___ apples, please.",
-              options: ["of", "to", "for"],
-              correct_id: 0,
-              explanation: "Килограмм яблок — a kilo of apples!"
-            }
-          ];
         } else {
           quizList = [
             {
@@ -7102,16 +7176,16 @@ ${materialsText || `Тема урока: "${lastLs?.topic || 'English'}"`}
               explanation: "Ago указывает на точное время в прошлом -> Past Simple (packed)!"
             },
             {
-              question: "2/3. He is not at home now. He has ___ to Africa.",
-              options: ["gone", "been", "went"],
+              question: "2/3. We have been learning English ___ two hours.",
+              options: ["for", "since", "ago"],
               correct_id: 0,
-              explanation: "Gone to значит 'уехал и сейчас ещё там'! Been to — 'съездил и вернулся'."
+              explanation: "Длительность периода («в течение двух часов») — маркер for!"
             },
             {
-              question: "3/3. In Bielaviezhskaja Pushcha there are many wild ___.",
-              options: ["wolves", "wolfs", "wolfes"],
+              question: "3/3. He is at home now. He has ___ to the shop and came back.",
+              options: ["been", "gone", "went"],
               correct_id: 0,
-              explanation: "Множественное число от wolf — wolves (f меняется на ves)!"
+              explanation: "Been to — «съездил и уже вернулся», gone to — «уехал и ещё там»!"
             }
           ];
         }
@@ -8289,7 +8363,10 @@ ${shwAcademic ? `\nАКАДЕМИЧЕСКАЯ СПРАВКА (${shwAcademic.sour
 
       await db.from('lessons').update({ paid: true }).eq('id', lessonId);
 
-      const price = lesson.students?.price ? parseFloat(lesson.students.price) : 0;
+      const lockedPriceMatch = (lesson.homework || '').match(/\[ЦЕНА_УРОКА:(\d+(?:\.\d+)?)\]/);
+      const price = lockedPriceMatch
+        ? parseFloat(lockedPriceMatch[1])
+        : (lesson.students?.price ? parseFloat(lesson.students.price) : 0);
       const studentName = lesson.students?.name || 'Ученик';
       if (price > 0) {
         await createTransaction(price, 'income', 'Уроки (Английский)', `Оплата урока: ${studentName}`, 'Карта');
