@@ -2225,9 +2225,11 @@ const TutoringPage = {
           }
           const updatedVocab = Array.from(vocabMap.values()).slice(0, 500).join(', ');
           const updatedInterests = dossier.interests || essence.worlds.join('; ');
-          const updatedErrors = debriefVal && !dossier.errors.includes(debriefVal.slice(0, 30))
-            ? (dossier.errors ? `${dossier.errors} | ${debriefVal}` : debriefVal)
-            : dossier.errors;
+          const existingErrArr = (dossier.errors || '').split(/[|\n;]+/).map(s => s.trim()).filter(s => s && !/Не удалось получить ответ/i.test(s));
+          if (debriefVal && !existingErrArr.some(e => e.includes(debriefVal.slice(0, 30)))) {
+            existingErrArr.push(debriefVal.trim());
+          }
+          const updatedErrors = existingErrArr.slice(-5).join(' | ');
 
           if (updatedVocab !== (dossier.vocab || '') || updatedInterests !== (dossier.interests || '') || updatedErrors !== (dossier.errors || '')) {
             const newSched = this.serializeStudentDossier(
@@ -2674,20 +2676,21 @@ const TutoringPage = {
       .trim();
   },
 
-  cleanVocabulary(rawVocab) {
+  cleanVocabulary(rawVocab, maxWords = 350) {
     if (!rawVocab) return '';
     const items = rawVocab.split(/[,;\r\n]+/).map(w => w.trim()).filter(Boolean);
     const seenEng = new Set();
     const clean = [];
+    const junkHeadRe = /^(my|your|his|her|its|our|their|i|you|he|she|it|we|they|present simple|past simple|past continuous|present perfect|present perfect continuous|future simple|the sound|off)$/i;
     for (const item of items) {
       const head = (item.split(/[-—–:]/)[0] || '').trim().toLowerCase();
-      if (/^(my|your|his|her|its|our|their|i|you|he|she|it|we|they)$/i.test(head)) continue;
-      if (head && !seenEng.has(head)) {
+      if (!head || junkHeadRe.test(head)) continue;
+      if (!seenEng.has(head)) {
         seenEng.add(head);
         clean.push(item);
       }
     }
-    return clean.slice(0, 10).join(', ');
+    return clean.slice(0, maxWords).join(', ');
   },
 
   pluralizeLessons(count) {
@@ -2918,20 +2921,22 @@ const TutoringPage = {
     const detectedUnits = new Set();
     if (dossier.unit) detectedUnits.add(dossier.unit.trim());
 
-    const errorNotesList = [];
-    if (dossier.errors) errorNotesList.push(dossier.errors.trim());
+    // Живой список ТОЛЬКО актуальных (ещё не закрытых) ошибок ученика — без воскрешения старых закрытых дебрифингов!
+    const activeErrorsList = (dossier.errors || '')
+      .split(/[|\n;]+/)
+      .map(s => s.trim())
+      .filter(s => s && !/Не удалось получить ответ/i.test(s) && !s.includes('вижу только условие задачи'))
+      .slice(-5);
+    const errorNotesList = [...activeErrorsList];
 
-    // Вытаскиваем [РАЗМИНКА_ПО_ОШИБКАМ_ДЗ] из заметок досье (куда бот пишет разбор ошибок ДЗ)
+    // Если в [РАЗМИНКА_ПО_ОШИБКАМ_ДЗ] есть самая свежая строка из ТГ-бота, которой ещё нет в errors — берём только 1 свежую
     if (dossier.notes) {
       const warmupMatch = dossier.notes.match(/\[РАЗМИНКА_ПО_ОШИБКАМ_ДЗ\]:\s*([\s\S]*)/i);
       if (warmupMatch && warmupMatch[1].trim()) {
-        const wText = warmupMatch[1].trim();
-        // Не дублируем отбивку про фото условия
-        if (!wText.includes('вижу только условие задачи')) {
-          errorNotesList.push(`По прошлому ДЗ в боте: ${wText.slice(0, 260)}`);
+        const latestWarmupLine = warmupMatch[1].split('\n').map(s => s.trim()).find(s => s && !s.includes('вижу только условие задачи') && !/Не удалось получить ответ/i.test(s));
+        if (latestWarmupLine && errorNotesList.length === 0) {
+          errorNotesList.push(latestWarmupLine.slice(0, 200));
         }
-      } else if (dossier.notes.trim() && !dossier.notes.includes('вижу только условие задачи')) {
-        errorNotesList.push(dossier.notes.trim().slice(0, 220));
       }
     }
 
@@ -3016,14 +3021,6 @@ const TutoringPage = {
       if (uMatch && detectedUnits.size === 0) {
         detectedUnits.add(`${uMatch[0]} (${st?.grade || 'программа РБ'})`);
       }
-      if (info.debrief && !errorNotesList.includes(info.debrief)) {
-        errorNotesList.push(`Итоги (${info.dateStr}): ${info.debrief}`);
-      }
-      // Если в самой теме урока была записана заметка "На будущее: ..."
-      if (info.rawTopic && info.rawTopic.toLowerCase().includes('на будущее:')) {
-        const notePart = info.rawTopic.split(/на будущее:/i)[1]?.trim();
-        if (notePart) errorNotesList.push(`Заметка с урока ${info.dateStr}: ${notePart}`);
-      }
     }
 
     const detailedHistory = history.map(formatLessonDetails).filter(Boolean);
@@ -3031,8 +3028,8 @@ const TutoringPage = {
 
     const mergedInterests = Array.from(detectedWorlds).filter(Boolean).join('; ');
     const mergedUnit = Array.from(detectedUnits).filter(Boolean).join('; ');
-    const mergedErrors = errorNotesList.filter(Boolean).join(' | ');
-    const mergedVocab = Array.from(vocabSet.values()).slice(0, 80).join(', ');
+    const mergedErrors = errorNotesList.filter(Boolean).slice(-5).join(' | ');
+    const mergedVocab = Array.from(vocabSet.values()).slice(0, 300).join(', ');
 
     const aiHistorySummary = detailedHistory.map(h => {
       return `- ${h.dateStr}: Тема "${h.smartTopic}"${h.hwStatusLabel ? ` [${h.hwStatusLabel}]` : ''}${h.debrief ? ` | Заметки: ${h.debrief}` : ''}`;
@@ -5358,17 +5355,44 @@ const TutoringPage = {
       const dossier = this.parseStudentDossier(st);
       const res = await Gemini.parseTeacherDebrief(rawNotes, { name: st.name, grade: st.grade, ...dossier });
 
-      // 1. Update Student profile if new errors or words
-      let updatedErrors = dossier.errors || '';
-      if (res.errors) {
-        updatedErrors = updatedErrors ? `${updatedErrors}, ${res.errors}` : res.errors;
+      // 1. Update Student profile: close resolved errors, add fresh errors, and append new vocab
+      const newErrRaw = (res.new_errors || res.errors || '').trim();
+      const resolvedRaw = (res.resolved_errors || '').trim();
+      const newVocabRaw = (res.new_vocab || res.words || '').trim();
+
+      let errItems = (dossier.errors || '')
+        .split(/[|\n;]+/)
+        .map(s => s.trim())
+        .filter(s => s && !/Не удалось получить ответ/i.test(s));
+
+      if (resolvedRaw) {
+        const resolvedTokens = resolvedRaw
+          .split(/[|,;]+/)
+          .map(s => s.trim().toLowerCase())
+          .filter(s => s.length >= 3);
+        if (resolvedTokens.length > 0) {
+          errItems = errItems.filter(item => {
+            const low = item.toLowerCase();
+            return !resolvedTokens.some(tok => low.includes(tok));
+          });
+        }
       }
+      if (newErrRaw) {
+        const freshParts = newErrRaw.split(/[|;\n]+/).map(s => s.trim()).filter(Boolean);
+        for (const fp of freshParts) {
+          if (!errItems.some(e => e.toLowerCase().includes(fp.slice(0, 25).toLowerCase()))) {
+            errItems.push(fp);
+          }
+        }
+      }
+      const updatedErrors = errItems.slice(-5).join(' | ');
+
       let updatedVocab = dossier.vocab || '';
-      if (res.words) {
-        updatedVocab = updatedVocab ? `${updatedVocab}, ${res.words}` : res.words;
+      if (newVocabRaw) {
+        updatedVocab = this.cleanVocabulary(updatedVocab ? `${newVocabRaw}, ${updatedVocab}` : newVocabRaw) || (updatedVocab ? `${newVocabRaw}, ${updatedVocab}` : newVocabRaw);
       }
 
-      if (res.errors || res.words) {
+      if (newErrRaw || resolvedRaw || newVocabRaw) {
         const newSched = this.serializeStudentDossier(
           dossier.schedule,
           dossier.interests,

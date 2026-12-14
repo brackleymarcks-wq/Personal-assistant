@@ -306,11 +306,11 @@
 
   <!-- App modules -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-  <script src="config-env.js?v=5"></script>
-  <script src="js/config.js?v=5"></script>
+  <script src="config-env.js?v=6"></script>
+  <script src="js/config.js?v=6"></script>
   <script src="js/prompts.js"></script>
   <script src="js/db.js?v=18"></script>
-  <script src="js/gemini.js?v=43"></script>
+  <script src="js/gemini.js?v=44"></script>
   <script src="js/settings.js"></script>
   <script src="js/quickactions.js"></script>
   
@@ -322,7 +322,7 @@
   <script src="js/pages/calendar.js?v=6"></script>
   <script src="js/pages/habits.js?v=18"></script>
   <script src="js/pages/goals.js"></script>
-  <script src="js/pages/tutoring.js?v=66"></script>
+  <script src="js/pages/tutoring.js?v=67"></script>
   <script src="js/pages/knowledge.js?v=18"></script>
   <script src="js/pages/chat.js"></script>
   
@@ -347,7 +347,7 @@
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
         if (window.caches) { caches.keys().then(ks => ks.forEach(k => caches.delete(k))); }
-        navigator.serviceWorker.register('./sw.js?v=33').then(registration => { registration.update();
+        navigator.serviceWorker.register('./sw.js?v=34').then(registration => { registration.update();
           console.log('ServiceWorker registration successful');
         }).catch(err => {
           console.log('ServiceWorker registration failed: ', err);

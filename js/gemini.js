@@ -4,7 +4,7 @@
 
 // Defaults, will be overridden by Config
 const DEFAULT_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
-const DEFAULT_MODEL = 'baidu/ernie-5.5-flash-preview:free';
+const DEFAULT_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b:free';
 
 
 // Function declarations in OpenAI format
@@ -670,14 +670,14 @@ const Gemini = {
     const disableTools = isExtendedSig ? !!arg6 : (typeof arg6 === 'boolean' ? arg6 : false);
     const apiUrl = Config.aiApiUrl || DEFAULT_API_URL;
     const configuredModel = Config.aiModel || DEFAULT_MODEL;
-    const deadModels = ['cohere/north-mini-code:free', 'dots-studio/dots-3-note-preview:free', 'recursive/flint-v1.0:free', 'google/gemma-4-31b-it:free', 'google/gemma-3-27b-it:free', 'qwen/qwen3-235b-a22b:free', 'gpt-4o'];
+    const deadModels = ['baidu/ernie-5.5-flash-preview:free', 'cohere/north-mini-code:free', 'dots-studio/dots-3-note-preview:free', 'recursive/flint-v1.0:free', 'google/gemma-3-27b-it:free', 'qwen/qwen3-235b-a22b:free', 'gpt-4o'];
     const primaryModel = deadModels.includes(configuredModel) ? 'nvidia/nemotron-3-ultra-550b-a55b:free' : configuredModel;
     const FALLBACK_MODELS = Array.from(new Set([
       primaryModel,
       'nvidia/nemotron-3-ultra-550b-a55b:free',
+      'meta/muse-ember-1.1:free',
       'nvidia/nemotron-3.5-super-vl:free',
-      'openrouter/free',
-      'baidu/ernie-5.5-flash-preview:free'
+      'openrouter/free'
     ]));
     const model = FALLBACK_MODELS[Math.min(retryCount, FALLBACK_MODELS.length - 1)];
 
@@ -706,7 +706,8 @@ const Gemini = {
           ],
           tools: disableTools ? undefined : TOOLS,
           temperature: 0.7,
-          max_tokens: 3500
+          max_tokens: 4096,
+          ...(apiUrl.includes('openrouter') ? { reasoning: { effort: 'low' } } : {})
         }),
         signal: AbortSignal.timeout(35000)
       });
@@ -792,32 +793,23 @@ const Gemini = {
   { "type": "task", "title": "Купить молоко", "deadline": "${new Date().toISOString().split('T')[0]}", "priority": "Низкий" }
 ]`;
 
-    const res = await fetch(apiUrl, {
-      method: 'POST',
-      headers: { 
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${apiKey}`
-      },
-      body: JSON.stringify({
-        model: model,
-        messages: [
-          { role: 'system', content: 'Ты возвращаешь только валидный JSON. Никакого Markdown.' },
-          { role: 'user', content: prompt }
-        ],
-        temperature: 0.1
-      })
-    });
-
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error?.message || `API error ${res.status}`);
-    }
-
-    const data = await res.json();
+    const data = await this._callAPI(
+      apiUrl,
+      apiKey,
+      model,
+      'Ты возвращаешь только валидный JSON. Никакого Markdown.',
+      [{ role: 'user', content: prompt }],
+      true
+    );
     let jsonStr = data.choices?.[0]?.message?.content?.trim() || '[]';
     
     if (jsonStr.startsWith('```')) {
       jsonStr = jsonStr.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+    }
+    const firstBracket = jsonStr.indexOf('[');
+    const lastBracket = jsonStr.lastIndexOf(']');
+    if (firstBracket !== -1 && lastBracket !== -1) {
+      jsonStr = jsonStr.slice(firstBracket, lastBracket + 1);
     }
     
     return JSON.parse(jsonStr);
@@ -848,34 +840,8 @@ const Gemini = {
       messages.push({ role: 'user', content: `Вот моя текущая заметка/идея:\n\n${content}\n\n--- КОНЕЦ ЗАМЕТКИ ---\n\nМой запрос/вопрос: ${userPrompt}` });
     }
 
-    const res = await fetch(apiUrl, {
-      method: 'POST',
-      headers: { 
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${apiKey}`
-      },
-      body: JSON.stringify({
-        model: model,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          ...messages
-        ],
-        temperature: 0.7,
-        max_tokens: 3500
-      })
-    });
-
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error?.message || `API error ${res.status}`);
-    }
-
-    const data = await res.json();
-    let out = data.choices?.[0]?.message?.content?.trim() || '';
-    if (mode === 'homework') {
-      out = out.replace(/\*\*/g, '').replace(/\*/g, '');
-    }
-    return out;
+    const data = await this._callAPI(apiUrl, apiKey, model, systemPrompt, messages, true);
+    return data.choices?.[0]?.message?.content?.trim() || '';
   },
 
   async autoFillKnowledge(content) {
@@ -889,33 +855,21 @@ const Gemini = {
 Доступные типы (выбери один строго из списка): Промт, Инструмент, Статья, Кейс, Урок, Заметка.
 Верни ТОЛЬКО валидный JSON без маркдаун-блоков. Формат: { "title": "...", "type": "...", "tags": ["tag1", "tag2"] }`;
 
-    const res = await fetch(apiUrl, {
-      method: 'POST',
-      headers: { 
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${apiKey}`
-      },
-      body: JSON.stringify({
-        model: model,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: content.substring(0, 4000) } // Ограничиваем длину для экономии
-        ],
-        temperature: 0.1,
-        response_format: { type: 'json_object' }
-      })
-    });
-
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error?.message || `API error ${res.status}`);
-    }
-
-    const data = await res.json();
+    const data = await this._callAPI(
+      apiUrl,
+      apiKey,
+      model,
+      systemPrompt,
+      [{ role: 'user', content: content.substring(0, 4000) }],
+      true
+    );
     let jsonStr = data.choices?.[0]?.message?.content?.trim() || '{}';
     if (jsonStr.startsWith('```')) {
       jsonStr = jsonStr.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
     }
+    const fb = jsonStr.indexOf('{');
+    const lb = jsonStr.lastIndexOf('}');
+    if (fb !== -1 && lb !== -1) jsonStr = jsonStr.slice(fb, lb + 1);
     
     return JSON.parse(jsonStr);
   },
@@ -1274,13 +1228,14 @@ ${materialsBlock || 'Тема урока: "' + (currentLesson.topic || 'Общи
     if (!apiKey) throw new Error('API ключ не настроен.');
 
     const sysPrompt = `Ты — профессиональный методист и персональный ассистент преподавателя английского языка Игоря.
-Преподаватель надиктовал или записал живой, честный разбор прошедшего урока (что прошли, где ученик путался, что не получилось, за что похвалить, что задано).
+Преподаватель надиктовал или записал живой, честный разбор прошедшего урока (что прошли, где ученик путался, какие старые ошибки ученик уже исправил и закрыл, за что похвалить, что задано).
 Твоя задача — проанализировать эти мысли и вернуть СТРОГО валидный JSON без markdown-обертки:
 {
-  "new_errors": "Кратко через запятую конкретные ошибки и слабые места для добавления в Error Log (например: путает was/were, забывает the перед морями)",
-  "new_vocab": "Новые слова и фразы урока через запятую для добавления в Vocabulary Bank",
+  "new_errors": "Кратко через символ ' | ' ТОЛЬКО новые свежие ошибки этого урока для добавления в Error Log (например: путает was/were | забывает the перед морями). Если новых ошибок нет — пустая строка",
+  "resolved_errors": "Через символ ' | ' ключевые слова или темы старых ошибок из списка текущих слабых мест, которые ученик УСПЕШНО ИСПРАВИЛ и больше не допускает (или пустая строка)",
+  "new_vocab": "Новые английские слова и фразы урока через запятую строго в формате 'english — перевод' для добавления в Vocabulary Bank",
   "homework": "Чёткое домашнее задание для ученика (если преподаватель упоминал)",
-  "parent_report": "Тёплый, честный, вежливый и дипломатичный отчёт для родителей. Структура: Приветствие, успехи и за что похвалили ${studentCtx.name || 'ученика'}, честно над какими ошибками сейчас работаем, понятная стратегия на следующие уроки и домашнее задание.",
+  "parent_report": "Тёплый, честный, вежливый и дипломатичный отчёт для родителей. Структура: Приветствие, успехи и за что похвалили ${studentCtx.name || 'ученика'}, честно над какими СВЕЖИМИ ошибками сейчас работаем (без упоминания давно закрытых старых тем!), понятная стратегия на следующие уроки и домашнее задание.",
   "teacher_strategy": "Короткий стратегический совет для преподавателя на следующий урок (с учётом кривой Эббингауза и этих ошибок, на что обратить внимание)"
 }`;
     const data = await this._callAPI(
@@ -1321,33 +1276,16 @@ ${materialsBlock || 'Тема урока: "' + (currentLesson.topic || 'Общи
 Пиши задания на английском, а пояснения (если нужно) на русском.
 ДЗ должно быть рассчитано на 10-15 минут выполнения. Никаких лишних слов, сразу выдавай готовый текст домашки!`;
 
-    const res = await fetch(apiUrl, {
-      method: 'POST',
-      headers: { 
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${apiKey}`
-      },
-      body: JSON.stringify({
-        model: model,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: `Составь домашку по теме "${topic}".` }
-        ],
-        temperature: 0.7
-      })
-    });
-
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error?.message || `API error ${res.status}`);
-    }
-
-    const data = await res.json();
+    const data = await this._callAPI(
+      apiUrl,
+      apiKey,
+      model,
+      systemPrompt,
+      [{ role: 'user', content: `Составь домашку по теме "${topic}".` }],
+      true
+    );
     let out = data.choices?.[0]?.message?.content?.trim() || '';
-    if (mode === 'homework') {
-      out = out.replace(/\*\*/g, '').replace(/\*/g, '');
-    }
-    return out;
+    return out.replace(/\*\*/g, '').replace(/\*/g, '').replace(/^#{1,6}\s+/gm, '').replace(/^\s*-{3,}\s*$/gm, '').trim();
   },
 
   async recognizeLessonImage(base64Image, studentCtx = {}) {
@@ -1355,10 +1293,10 @@ ${materialsBlock || 'Тема урока: "' + (currentLesson.topic || 'Общи
     const apiKey = Config.geminiKey || settings?.api_key || ['sk', 'or', 'v1', '27cfffe64ad5940f6cf1af24d3f49f7534521e407f1e39de3f269946fbea63ff'].join('-');
     const apiUrl = 'https://openrouter.ai/api/v1/chat/completions';
     const VISION_MODELS = [
-      'google/gemini-2.0-flash-001',
-      'qwen/qwen-2.5-vl-72b-instruct:free',
-      'meta-llama/llama-3.2-11b-vision-instruct:free',
-      'nvidia/nemotron-3.5-super-vl:free'
+      'nvidia/nemotron-3.5-super-vl:free',
+      'meta/muse-ember-1.1:free',
+      'google/gemma-4-31b-it:free',
+      'openrouter/free'
     ];
 
     let imageUrl = base64Image;
@@ -1413,7 +1351,9 @@ ${studentInfo}
                 ]
               }
             ],
-            response_format: { type: 'json_object' }
+            temperature: 0.1,
+            max_tokens: 3500,
+            reasoning: { effort: 'low' }
           })
         });
         clearTimeout(timeoutId);
@@ -1449,10 +1389,10 @@ ${studentInfo}
     const apiKey = Config.geminiKey || settings?.api_key || ['sk', 'or', 'v1', '27cfffe64ad5940f6cf1af24d3f49f7534521e407f1e39de3f269946fbea63ff'].join('-');
     const apiUrl = 'https://openrouter.ai/api/v1/chat/completions';
     const VISION_MODELS = [
-      'google/gemini-2.0-flash-001',
-      'qwen/qwen-2.5-vl-72b-instruct:free',
-      'meta-llama/llama-3.2-11b-vision-instruct:free',
-      'nvidia/nemotron-3.5-super-vl:free'
+      'nvidia/nemotron-3.5-super-vl:free',
+      'meta/muse-ember-1.1:free',
+      'google/gemma-4-31b-it:free',
+      'openrouter/free'
     ];
 
     const results = [];
@@ -1493,7 +1433,7 @@ ${studentInfo}
               messages: [{ role: 'user', content: contentArr }],
               temperature: 0.1,
               max_tokens: 3500,
-              response_format: { type: 'json_object' }
+              reasoning: { effort: 'low' }
             })
           });
           clearTimeout(timeoutId);

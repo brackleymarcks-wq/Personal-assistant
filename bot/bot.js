@@ -77,15 +77,21 @@ function rotateAIKey() {
   }
   return null;
 }
-const deadBotModels = ['gpt-4o', 'google/gemma-4-31b-it:free', 'google/gemma-3-27b-it:free', 'cohere/north-mini-code:free', 'dots-studio/dots-3-note-preview:free', 'recursive/flint-v1.0:free', 'qwen/qwen3-235b-a22b:free'];
+const deadBotModels = ['gpt-4o', 'baidu/ernie-5.5-flash-preview:free', 'google/gemma-3-27b-it:free', 'cohere/north-mini-code:free', 'dots-studio/dots-3-note-preview:free', 'recursive/flint-v1.0:free', 'qwen/qwen3-235b-a22b:free'];
 const AI_MODEL = (useOpenRouterOverride || deadBotModels.includes(process.env.AI_MODEL))
   ? 'nvidia/nemotron-3-ultra-550b-a55b:free'
   : process.env.AI_MODEL;
 const FALLBACK_MODELS = [
   'nvidia/nemotron-3-ultra-550b-a55b:free',
+  'meta/muse-ember-1.1:free',
   'nvidia/nemotron-3.5-super-vl:free',
-  'openrouter/free',
-  'baidu/ernie-5.5-flash-preview:free'
+  'openrouter/free'
+];
+const VISION_FALLBACK_MODELS = [
+  'nvidia/nemotron-3.5-super-vl:free',
+  'meta/muse-ember-1.1:free',
+  'google/gemma-4-31b-it:free',
+  'openrouter/free'
 ];
 const recentUrls = new Map();
 const isOpenRouter = AI_API_URL.includes('openrouter');
@@ -985,7 +991,7 @@ async function getStudentVocabularyBank(st) {
       .select('topic, homework')
       .eq('student_id', st.id)
       .order('date', { ascending: false })
-      .limit(6);
+      .limit(30);
 
     for (const ls of (recentLs || [])) {
       // Вырезаем тяжёлые base64-блоки (картинки/PDF), чтобы regex не тормозил на 250+ КБ данных
@@ -1027,7 +1033,12 @@ async function getStudentVocabularyBank(st) {
     console.warn('getStudentVocabularyBank lessons query error:', e.message);
   }
 
-  return Array.from(wordsSet.values());
+  const badWordRe = /^(?:present simple|past simple|past continuous|present perfect|present perfect continuous|future simple|guess the word|vocabulary tracker|finish the mission|sale comic|mission board|already done|not done yet|my experience|the sound|off|my|your|his|her|its|our|their|i|you|he|she|it|we|they)$/i;
+  const badTransRe = /(?:ударение на|самый частый|другое слово|согласуется с|обязательная ча|форма -ing|это подсказк|по желанию|необязательный бонус|рот открыт|в американском чаще|слово неисчисляемое|повторяем устно|в этой конструкции|более разговорное)/i;
+  return Array.from(wordsSet.values()).filter(item =>
+    item.word && item.word.length >= 2 && !badWordRe.test(item.word) &&
+    item.translation && /[а-яА-ЯёЁ]/.test(item.translation) && !badTransRe.test(item.translation)
+  );
 }
 
 const activeStudentQuizzes = new Map();
@@ -1456,11 +1467,19 @@ function resolveStudentActor(st, chatIdOrUserId = null, fromUser = null) {
 
 async function getLatestLessonWithMaterials(studentId) {
   if (!studentId) return null;
-  const { data: recentLessons } = await db.from('lessons')
-    .select('*')
-    .eq('student_id', studentId)
-    .order('date', { ascending: false })
-    .limit(6);
+  const [{ data: recentLessons }, { data: allLessonTopics }] = await Promise.all([
+    db.from('lessons')
+      .select('*')
+      .eq('student_id', studentId)
+      .order('date', { ascending: false })
+      .limit(8),
+    db.from('lessons')
+      .select('id, date, topic, status')
+      .eq('student_id', studentId)
+      .eq('status', 'Проведен')
+      .order('date', { ascending: false })
+      .limit(100)
+  ]);
 
   if (!recentLessons || recentLessons.length === 0) return null;
 
@@ -1515,8 +1534,9 @@ async function getLatestLessonWithMaterials(studentId) {
     }
   }
 
-  // Собираем полную историю всех прошлых проведённых уроков для контекста ИИ бота
-  const historyLines = conducted.map(l => {
+  // Собираем ПОЛНУЮ хронологию всех прошлых проведённых уроков ученика (за всё время обучения, без обрезки до 6 уроков!)
+  const fullConductedMeta = (allLessonTopics && allLessonTopics.length > 0) ? allLessonTopics : conducted;
+  const historyLines = fullConductedMeta.map(l => {
     const dStr = new Date(l.date).toLocaleDateString('ru-RU', { timeZone: 'Europe/Minsk' });
     return `- ${dStr}: ${l.topic || 'Практика'}`;
   }).join('\n');
@@ -5393,9 +5413,10 @@ async function askAI(userMessage, context = '', imageUrl = null, disableTools = 
     let liveScheduleSnapshot = '';
     if (!disableTools) {
       try {
-        const [evs60, activeTasks] = await Promise.all([
+        const [evs60, activeTasks, tutSnapLive] = await Promise.all([
           getUpcomingEvents(60).catch(() => []),
-          getTasks({}).catch(() => [])
+          getTasks({}).catch(() => []),
+          getTutoringOperationalSnapshot().catch(() => null)
         ]);
         const evLines = (evs60 || []).slice(0, 45).map(e => {
           const w = new Date(e.start_at).toLocaleString('ru-RU', { timeZone: 'Europe/Minsk', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -5404,12 +5425,16 @@ async function askAI(userMessage, context = '', imageUrl = null, disableTools = 
         const tkLines = (activeTasks || []).filter(t => t.status !== 'Готово' && t.status !== 'Отменена').slice(0, 25).map(t => {
           return `- [${t.priority || 'Средний'}] ${t.title}${t.deadline ? ' (до ' + t.deadline + ')' : ''}${t.direction ? ' [' + t.direction + ']' : ''}`;
         });
+        const tutContextStr = tutSnapLive && tutSnapLive.studentsSummary
+          ? `\n\n🇬🇧 РЕАЛЬНАЯ СВОДКА ПО УЧЕНИКАМ АНГЛИЙСКОГО (темы, прогресс ДЗ, стрик, ошибки, оплаты):\n${typeof tutSnapLive.studentsSummary === 'string' ? tutSnapLive.studentsSummary : JSON.stringify(tutSnapLive.studentsSummary)}`
+          : '';
         liveScheduleSnapshot =
           `\n\n📅 РЕАЛЬНЫЕ ВСТРЕЧИ И УРОКИ ИЗ БАЗЫ (ближайшие 60 дней, время Минск):\n` +
           (evLines.length > 0 ? evLines.join('\n') : '_Встреч и уроков на ближайшие 60 дней в базе нет._') +
           `\n\n✅ РЕАЛЬНЫЕ АКТИВНЫЕ ЗАДАЧИ ИЗ БАЗЫ:\n` +
           (tkLines.length > 0 ? tkLines.join('\n') : '_Активных задач в базе сейчас нет._') +
-          `\n⚠️ СТРОГОЕ ПРАВИЛО: НИКОГДА не выдумывай встречи или задачи, которых НЕТ в списках выше! Называй только реальные даты, время по Минску и точные названия из базы! Если спрашивают про события дальше 60 дней — вызови get_events.`;
+          tutContextStr +
+          `\n⚠️ СТРОГОЕ ПРАВИЛО: НИКОГДА не выдумывай встречи, уроки или задачи, которых НЕТ в списках выше! Называй только реальные даты, время по Минску и точные данные из базы! Если нужны подробности по конкретному ученику и всем его урокам — вызывай get_student_memory. На любой свободный вопрос Игоря (работа, английский, аналитика, тексты, идеи, жизнь) отвечай умно, точно и по делу!`;
       } catch (_) {}
     }
     const advisorHint = '\n\nПРАВИЛО ПРОАКТИВНОГО АССИСТЕНТА: Если Игорь спрашивает о делах, встречах, планах на день/неделю или с чего начать — опирайся на реальные списки выше (и при необходимости вызывай get_tasks / get_events), раздели задачи на важные и второстепенные и дай чёткий совет.\nПРАВИЛО НАПОМИНАНИЙ vs ЗАДАЧ: Если Игорь просит «напомни / поставь напоминание / не забыть ...» (например: «поставь напоминание купить книгу», «напомни позвонить в 18:00») — ВСЕГДА создавай именно НАПОМИНАНИЕ в Календарь через `create_event` (сфера Личное, длительность 30 мин), а НЕ задачу в `create_task`! Если время не указано — ставь на сегодня через 1–2 часа (или на завтра в 10:00, если уже вечер) и чётко напиши, во сколько придёт напоминание.';
@@ -5543,11 +5568,12 @@ async function askAI(userMessage, context = '', imageUrl = null, disableTools = 
 }
 
 async function callAPI(systemInstruction, messages, retryCount = 0, isVision = false, forceModel = null, disableTools = false, customTools = null) {
+  const activeChain = isVision ? VISION_FALLBACK_MODELS : FALLBACK_MODELS;
   let modelToUse = forceModel || AI_MODEL;
-  if (isVision) {
-    if (AI_API_URL.includes('groq')) modelToUse = 'llama-3.2-11b-vision-preview'; // 90b is deprecated
+  if (isVision && !forceModel) {
+    if (AI_API_URL.includes('groq')) modelToUse = 'llama-3.2-11b-vision-preview';
     else if (AI_API_URL.includes('openai')) modelToUse = 'gpt-4o-mini';
-    else if (AI_API_URL.includes('openrouter')) modelToUse = 'nvidia/nemotron-3.5-super-vl:free';
+    else if (AI_API_URL.includes('openrouter')) modelToUse = VISION_FALLBACK_MODELS[0];
   }
 
   const res = await fetch(AI_API_URL, {
@@ -5566,13 +5592,13 @@ async function callAPI(systemInstruction, messages, retryCount = 0, isVision = f
       tool_choice: disableTools ? undefined : 'auto',
       temperature: 0.1,
       max_tokens: 4096,
-      ...(isOpenRouter && !isVision ? { reasoning: { effort: 'low' } } : {})
+      ...(isOpenRouter ? { reasoning: { effort: 'low' } } : {})
     })
   });
 
   if (!res.ok) {
     const errorBody = await res.text();
-    console.error(`AI API Error (${res.status}):`, errorBody);
+    console.error(`AI API Error (${res.status} on ${modelToUse}):`, errorBody);
     let errMsg = `Provider returned error: HTTP ${res.status} ${errorBody.substring(0, 500)}`;
     try {
       const errJson = JSON.parse(errorBody);
@@ -5580,10 +5606,10 @@ async function callAPI(systemInstruction, messages, retryCount = 0, isVision = f
       else if (errJson.message) errMsg = errJson.message;
     } catch(e) {}
     
-    // On 429/404/5xx on OpenRouter, immediately switch to the next live fallback model first!
-    if ((res.status >= 500 || res.status === 429 || res.status === 404 || res.status === 400) && isOpenRouter && !isVision && retryCount < FALLBACK_MODELS.length - 1) {
-      const nextFallback = FALLBACK_MODELS[retryCount + 1] || 'openrouter/free';
-      console.warn(`Switching to fallback model: ${nextFallback} after status ${res.status} (${errMsg.slice(0, 80)})`);
+    // On 429/404/5xx/400 on OpenRouter, immediately switch to the next live fallback model (both Text and Vision chains!)
+    if ((res.status >= 500 || res.status === 429 || res.status === 404 || res.status === 400) && isOpenRouter && retryCount < activeChain.length - 1) {
+      const nextFallback = activeChain[retryCount + 1] || 'openrouter/free';
+      console.warn(`Switching to ${isVision ? 'vision ' : ''}fallback model: ${nextFallback} after status ${res.status} (${errMsg.slice(0, 80)})`);
       return callAPI(systemInstruction, messages, retryCount + 1, isVision, nextFallback, disableTools, customTools);
     }
 
@@ -5652,8 +5678,8 @@ async function callAPI(systemInstruction, messages, retryCount = 0, isVision = f
   const msgObj = jsonData?.choices?.[0]?.message;
   const hasContent = msgObj?.content && String(msgObj.content).trim().length > 0;
   const hasToolCalls = Array.isArray(msgObj?.tool_calls) && msgObj.tool_calls.length > 0;
-  if (!hasContent && !hasToolCalls && isOpenRouter && !isVision && retryCount < FALLBACK_MODELS.length - 1) {
-    const nextFallback = FALLBACK_MODELS[retryCount + 1] || 'openrouter/free';
+  if (!hasContent && !hasToolCalls && isOpenRouter && retryCount < activeChain.length - 1) {
+    const nextFallback = activeChain[retryCount + 1] || 'openrouter/free';
     console.warn(`Empty 200 OK from ${modelToUse} (reasoning exhausted). Switching to ${nextFallback}...`);
     return callAPI(systemInstruction, messages, retryCount + 1, isVision, nextFallback, disableTools, customTools);
   }
@@ -7852,8 +7878,8 @@ ${materialsText.slice(0, 3000)}
       if (!st) return bot.answerCallbackQuery(query.id, { text: 'Профиль не найден', show_alert: true });
       const studentName = query.from?.first_name || st.name;
       activeSchoolHwRequests.set(String(chatId), { studentId: st.id, studentName, timestamp: Date.now() });
-      await bot.answerCallbackQuery(query.id, { text: '🎒 Жду фото или текст задания!' });
-      const promptMsg = `🎒 *Помощь со школьным ДЗ (${studentName}):*\n\nСфотографируй страницу учебника или тетради (или напиши текст упражнения) прямо сюда в чат 📸✏️.\n\nЯ отправлю его Игорю, и как только он подтвердит — подробно разберу для тебя правила и помогу всё понять!`;
+      await bot.answerCallbackQuery(query.id, { text: '🎒 Жду фото или текст школьного задания!' });
+      const promptMsg = `🎒 *Помощь со школьным ДЗ (${studentName}):*\n\nСфотографируй страницу учебника или свою тетрадь (или просто напиши текст упражнения) прямо сюда в чат 📸✏️.\n\nЯ сразу проверю написанное, понятно объясню школьное правило и помогу разобраться с каждым пунктом! _(Наше репетиторское ДЗ по карточке при этом считается отдельно)_ 😊`;
       await bot.sendMessage(chatId, promptMsg, { parse_mode: 'Markdown' });
     } catch (e) {
       bot.answerCallbackQuery(query.id, { text: 'Ошибка: ' + e.message, show_alert: true });
@@ -9099,52 +9125,46 @@ ${reportsHistory || 'пока нет проведённых уроков'}
     }
 
     if (isSchoolHw) {
+      // СРАЗУ помогаем ребёнку с текстовым/голосовым школьным ДЗ (без ожидания ручного согласования и НЕ засчитывая за карточку нашего урока!)
       activeSchoolHwRequests.delete(String(chatId));
-      const reqId = 'shw_' + Date.now();
-      const studentName = actor.displayLabel;
-      const photo = (msg.photo && msg.photo.length > 0) ? msg.photo[msg.photo.length - 1] : null;
-      let photoUrl = null;
-      if (photo) {
-        photoUrl = await bot.getFileLink(photo.file_id).catch(() => null);
+      bot.sendChatAction(chatId, 'typing');
+      const lastLsSch = await getLatestLessonWithMaterials(st.id);
+      const shwAcademic = await fetchAcademicGrammarReference(studentText || '').catch(() => null);
+      const schoolTextPrompt = `Ты — добрый, умный и внимательный преподаватель английского языка для ученика ${actor.name} (${st.grade || 'школьник'}).
+Ученик просит помочь со ШКОЛЬНЫМ домашним заданием или упражнением по английскому:
+"${studentText}"
+${shwAcademic ? `\nАКАДЕМИЧЕСКАЯ СПРАВКА ПО ПРАВИЛУ (${shwAcademic.sourceName}):\n"${shwAcademic.excerpt.slice(0, 1400)}"\n` : ''}
+ТВОЯ ЗАДАЧА:
+1. 📖 Просто и понятно (на уровне "${st.grade || 'школы'}") объясни правило, которое проверяется в этом школьном задании.
+2. 🔍 Если ученик прислал свой черновик/ответы — похвали за верные места, разбери каждую ошибку и покажи, как написать правильно и почему.
+3. ✏️ Если ученик прислал само условие упражнения — разбери по шагам каждый пункт с понятными подсказками и объяснением, чтобы ребёнок легко понял тему и выполнил задание на отличную оценку.
+Пиши тепло (на "ты"), с эмодзи, без символов ** и ###!`;
+
+      let schoolHelpReply = '';
+      try {
+        const shwRes = await executeFunctionCall('generate_lesson_plan', { prompt: schoolTextPrompt });
+        schoolHelpReply = shwRes?.generated_plan || '';
+      } catch (shwErr) {
+        console.error('Direct school text help error:', shwErr.message);
+      }
+      if (!schoolHelpReply) {
+        schoolHelpReply = `Я получил твоё школьное задание и передал его Игорю! Попробуй прислать фото страницы учебника или написать предложения по пунктам (1, 2, 3...), и я сразу помогу разобрать каждое! 💪`;
       }
 
-      pendingSchoolHwApprovals.set(reqId, {
-        chatId,
-        student: st,
-        studentName,
-        photoUrl,
-        photoFileId: photo?.file_id,
-        text: studentText,
-        caption: msg.caption || '',
-        createdAt: Date.now()
+      const fullStudentSchoolMsg =
+        `🎒 *Помощь со школьным ДЗ для ${actor.name}!* ✨\n\n` +
+        `${schoolHelpReply}\n\n` +
+        `📌 _Это разбор твоего школьного задания (наше репетиторское ДЗ по уроку «${lastLsSch?.topic || 'Английский'}» выполняется отдельно по карточке в тетради). Если что-то непонятно — спрашивай!_ 😊`;
+
+      await sendCleanMessage(chatId, fullStudentSchoolMsg, {
+        reply_markup: buildStudentKeyboard(st, lastLsSch, chatId)
       });
-
-      // Feedback to student
-      await bot.sendMessage(chatId, `📬 *Школьное задание принято, ${actor.name}!* 🎒\nЯ отправил его Игорю на согласование ⏳.\nКак только он посмотрит и подтвердит — я сразу пришлю тебе понятное объяснение правил и пошаговый разбор!`, { parse_mode: 'Markdown' });
-
-      // Notify Igor (Admin)
-      const kb = [
-        [
-          { text: '✅ Одобрить и объяснить (ИИ)', callback_data: `approve_shw:${reqId}` },
-          { text: '❌ Сделать самому', callback_data: `reject_shw:${reqId}` }
-        ],
-        [
-          { text: '👨‍🏫 Разберём на уроке', callback_data: `defer_shw:${reqId}` }
-        ]
-      ];
-
-      if (photo) {
-        await bot.sendPhoto(ADMIN_CHAT_ID, photo.file_id, {
-          caption: `🎒 *Запрос на разбор школьного ДЗ!*\n👤 *Ученик:* ${actor.displayLabel}${msg.caption ? `\n💬 Комментарий: «${msg.caption}»` : ''}\n\nРазрешить боту разобрать и объяснить правило ученику?`,
-          parse_mode: 'Markdown',
-          reply_markup: { inline_keyboard: kb }
-        }).catch(() => {});
-      } else {
-        await bot.sendMessage(ADMIN_CHAT_ID, `🎒 *Запрос на разбор школьного ДЗ!*\n👤 *Ученик:* ${actor.displayLabel}\n\n📝 *Текст задания:*\n«${studentText}»\n\nРазрешить боту разобрать и объяснить правило ученику?`, {
-          parse_mode: 'Markdown',
-          reply_markup: { inline_keyboard: kb }
-        }).catch(() => {});
-      }
+      await sendCleanMessage(ADMIN_CHAT_ID,
+        `🎒 [ШКОЛЬНОЕ ДЗ ТЕКСТОМ — бот сразу помог ${actor.displayLabel}, наше ДЗ НЕ зачтено]:\n\n` +
+        `🗣 Запрос ученика:\n«${studentText}»\n\n` +
+        `🤖 Помощь и объяснение бота:\n${schoolHelpReply}`,
+        { reply_markup: { inline_keyboard: [[{ text: '🎤 Дополнить от себя ученику', callback_data: `teacher_reply_st:${st.id}` }]] } }
+      ).catch(() => {});
       return;
     }
     
@@ -9206,7 +9226,10 @@ ${cardTasks ? `ЭТАЛОННЫЕ ЗАДАНИЯ/ОТВЕТЫ К НАШЕМУ У
    - Объясни, почему здесь ошибка и какое правило нужно вспомнить (время глагола, артикль, единственное/множественное число, апостроф, форма слова).
    - Напиши, как правильно пишется предложение.
 5. ⭐ Оценка и вердикт: подтверди, что письменное ДЗ в тетради ЗАЧТЕНО, и напомни нажать кнопку «✅ Я сделал(а) ДЗ!» под сообщением.
-Пиши воодушевляюще и тепло, без символов **!`;
+Пиши воодушевляюще и тепло, без символов **!
+В самом конце ответа на отдельных строках добавь 2 служебные строки (для журнала преподавателя):
+[SUMMARY_ERRORS]: <кратко 1 строкой до 90 симв. ТОЛЬКО конкретная ошибка ученика в тетради, или NONE если ошибок нет>
+[FIXED_TRAPS]: <кратко какие правила/слова ученик написал ПРАВИЛЬНО без ошибок, или NONE>`;
 
           const visionImages = [base64ImageUrl];
           if (lessonCards && lessonCards.length > 0) {
@@ -9273,15 +9296,33 @@ ${cardTasks ? `ЭТАЛОННЫЕ ЗАДАНИЯ/ОТВЕТЫ К НАШЕМУ У
           await markHwTagForActor(lastLs, 'СДАНО', actor);
         }
 
+        const summaryErrMatch = (ocrAnalysis || '').match(/\[SUMMARY_ERRORS\]:\s*([^\n]+)/i);
+        const fixedTrapsMatch = (ocrAnalysis || '').match(/\[FIXED_TRAPS\]:\s*([^\n]+)/i);
+        const extractedSummaryErr = summaryErrMatch ? summaryErrMatch[1].trim() : '';
+        const extractedFixedTraps = fixedTrapsMatch ? fixedTrapsMatch[1].trim() : '';
+        const cleanedOcrForDisplay = (ocrAnalysis || '')
+          .replace(/\n*\[SUMMARY_ERRORS\]:[^\n]*/gi, '')
+          .replace(/\n*\[FIXED_TRAPS\]:[^\n]*/gi, '')
+          .trim();
+
         const fallbackOcrText = `✅ Фото тетрадки (${lastLs?.topic || 'по теме урока'}) получено и зачтено! Я уже передал его Игорю на проверку — молодец, что написал(а) задание от руки! 🌟`;
-        const finalOcrText = ocrAnalysis || fallbackOcrText;
+        const finalOcrText = cleanedOcrForDisplay || fallbackOcrText;
         rawProg.photoFeedback = finalOcrText;
-        if (lastLs && ocrAnalysis) {
+        if (lastLs && cleanedOcrForDisplay) {
           await persistPhotoHwData(lastLs, actor, largestPhoto.file_id, finalOcrText);
-          if (/ошибок нет|без ошибок|вс[её]\s+верно|вс[её]\s+правильно/i.test(ocrAnalysis)) {
+          const hasNoErrors = /^none$/i.test(extractedSummaryErr) || /ошибок нет|без ошибок|вс[её]\s+верно|вс[её]\s+правильно/i.test(cleanedOcrForDisplay);
+          if (extractedFixedTraps && !/^none$/i.test(extractedFixedTraps)) {
+            await graduateOldStudentErrorBot(st, extractedFixedTraps).catch(() => {});
+          } else if (hasNoErrors) {
             await graduateOldStudentErrorBot(st, lastLs?.topic || '').catch(() => {});
-          } else {
-            await saveHwWarmupErrorsToDossier(st, ocrAnalysis.slice(0, 450), actor.name, `Фото ДЗ: ${ocrAnalysis.slice(0, 120)}`).catch(() => {});
+          }
+          if (!hasNoErrors) {
+            const concisePhotoErr = (extractedSummaryErr && !/^none$/i.test(extractedSummaryErr))
+              ? `Фото ДЗ: ${extractedSummaryErr.slice(0, 120)}`
+              : '';
+            if (concisePhotoErr) {
+              await saveHwWarmupErrorsToDossier(st, concisePhotoErr, actor.name, concisePhotoErr).catch(() => {});
+            }
           }
         }
 
@@ -9534,29 +9575,33 @@ ${rpObj.history.join('\n')}
         ? await fetchAcademicGrammarReference(`${lastLs?.topic || ''} ${studentText}`).catch(() => null)
         : null;
 
+      const fullLessonContextForRouter = extractAllLessonMaterials(lastLs, st).slice(0, 6500);
       const routerPrompt = `Ты — умный, добрый и внимательный ИИ-помощник преподавателя английского языка Игоря.
 Тебе написал ученик: ${actor.displayLabel} (${st.grade || 'школьник'}).
-Тема последнего урока: "${lastLs?.topic || 'Английский язык'}".
-Заданное ДЗ:
+ПОЛНЫЙ КОНТЕКСТ УЧЕНИКА (текущий урок, слайды презентации, сценарий, словарь, ошибки и хронология прошлых уроков):
+"""
+${fullLessonContextForRouter || `Тема: "${lastLs?.topic || 'Английский язык'}"`}
+"""
+Заданное репетиторское ДЗ по карточке:
 "${cleanHw || 'повторить слова и правила урока'}"
-Материалы/сценарий урока:
-"${scenario ? scenario.slice(0, 1200) : 'по программе'}"
 ${routerAcademic ? `АКАДЕМИЧЕСКАЯ СПРАВКА ПО ГРАММАТИКЕ (${routerAcademic.sourceName}):\n"${routerAcademic.excerpt.slice(0, 1600)}"\n` : ''}
 Следующий запланированный урок: ${nextLessonInfo}.
-Текущий прогресс выполнения ДЗ учеником: ${currentProg.pct}% (Сделано: ${currentProg.doneList.join(', ') || 'пока ничего'}; Осталось: ${currentProg.todoList.join(', ') || 'всё готово'}).
+Текущий прогресс выполнения нашего ДЗ учеником: ${currentProg.pct}% (Сделано: ${currentProg.doneList.join(', ') || 'пока ничего'}; Осталось: ${currentProg.todoList.join(', ') || 'всё готово'}).
+СТРОГОЕ ОГРАНИЧЕНИЕ ПО ПРОГРАММЕ: Ученик в "${st.grade || 'школе'}". НИКОГДА не используй грамматику будущих классов (например, для 4 класса и Present Simple запрещены Present Perfect / have been / V3)!
 
 СООБЩЕНИЕ УЧЕНИКА (${isVoiceSubmission ? 'Голосовое сообщение' : 'Текст'}):
 "${studentText}"
 
 Определи, что именно пишет ученик, и верни СТРОГО валидный JSON без лишнего текста:
-1) "intent": выбери ОДНО из трёх:
-   - "homework_submission" — ТОЛЬКО если ученик реально прислал выполненные английские предложения/перевод/ответы по пунктам нашего ДЗ (например: "1. his 2. her 3. their" или английский текст/голосовую практику). НИКОГДА не выбирай "homework_submission", если ученик просто делится новостью, оценкой в школе («я тест на 8 написала», «получил 9 в школе», «сегодня была контрольная») или общается!
-   - "topic_question" — если ученик задаёт вопрос по теме урока, правилу английского, словам, школьной теме или не понимает, как делать задание.
-   - "off_topic_or_chat" — если ученик делится новостями/оценками в школе («я тест на 8 написала», «в школе по тесту», «получил 10»), пишет организационное сообщение («привет», «спасибо», «опоздаю», «когда урок?»), шутит или просто общается. В этом случае НЕ грузи ребёнка шаблонами про «частичный ответ и фото тетрадки» — отреагируй по-человечески, искренне порадуйся или поддержи!
+1) "intent": выбери ОДНО из четырёх:
+   - "homework_submission" — ТОЛЬКО если ученик реально прислал выполненные английские предложения/ответы ИМЕННО ПО ПУНКТАМ НАШЕГО РЕПЕТИТОРСКОГО ДЗ выше ("${(cleanHw || '').slice(0, 140)}"). НИКОГДА не выбирай "homework_submission", если это школьное упражнение на другую тему, вопрос, новость или оценка в школе!
+   - "school_hw_help" — если ученик прислал ШКОЛЬНОЕ упражнение/сочинение/предложения из школьного учебника (не совпадающие с нашим репетиторским ДЗ) или просит помочь сделать/проверить школьную домашку. Помоги подробно и по-доброму: объясни правило на уровне "${st.grade || 'школы'}", проверь написанное или разбери каждый пункт по шагам!
+   - "topic_question" — если ученик задаёт ЛЮБОЙ вопрос по английскому языку, правилу, словам, переводу, произношению или не понимает, как делать задание.
+   - "off_topic_or_chat" — если ученик делится новостями/оценками в школе («я тест на 8 написала», «получил 10»), пишет орг. сообщение («привет», «спасибо», «опоздаю», «когда урок?»), шутит или задаёт любой общий вопрос. Отреагируй живо, тепло и по-человечески!
 
 2) Поля JSON:
 {
-  "intent": "homework_submission" | "topic_question" | "off_topic_or_chat",
+  "intent": "homework_submission" | "school_hw_help" | "topic_question" | "off_topic_or_chat",
   "is_fully_done": true/false (для homework_submission: выполнены ли все пункты письменного задания),
   "score_percent": число от 0 до 100 (оценка правильности ДЗ для homework_submission),
   "what_is_done": "Что именно ученик уже сделал (конкретно по пунктам)",
@@ -9565,7 +9610,7 @@ ${routerAcademic ? `АКАДЕМИЧЕСКАЯ СПРАВКА ПО ГРАММА�
   "warmup_next_lesson": "2-3 коротких предложения для 5-минутки на следующий урок по ошибкам ученика (или пустая строка)",
   "explanation_given": "Краткое резюме для учителя Игоря: какие рекомендации ты дал и как объяснил ошибки/вопрос ученику",
   "tts_phrase": "Если ученик спрашивает, как читается/произносится/говорится английское слово или фраза — укажи здесь эту английскую фразу (иначе пустая строка)",
-  "student_reply": "Твой прямой ответ ученику ${actor.name} (на 'ты', дружелюбно, живо, с эмодзи и проактивно). Если это homework_submission — похвали, разбери каждый пункт, объясни ошибки простыми словами и дай рекомендации. Если topic_question — понятно и полно объясни правило (опираясь на академическую справку), приведи 2 примера и предложи 1 мини-задание для закрепления. Если off_topic_or_chat — ответь тепло, с юмором и по смыслу любого свободного вопроса (если спрашивает про урок — назови время; если спрашивает про фильмы/игры/лайфхаки в английском — дай классный совет и идею; если предупреждает об опоздании/переносе — скажи, что передал Игорю; мягко напомни про ДЗ, если оно ещё не сдано)."
+  "student_reply": "Твой прямой ответ ученику ${actor.name} (на 'ты', дружелюбно, живо, с эмодзи, БЕЗ символов ** и ###). Если school_hw_help — подробно объясни школьное правило, разбери каждый пункт и мягко отметь, что это помощь со школьным ДЗ, а нашу карточку урока он может прислать на фото отдельно. Если homework_submission — похвали, разбери каждый пункт и объясни ошибки простыми словами. Если topic_question — понятно и полно объясни любой вопрос по английскому с 2 примерами. Если off_topic_or_chat — ответь умно, тепло и по смыслу на любой вопрос ребёнка!"
 }`;
 
       const routeRes = await executeFunctionCall('generate_lesson_plan', { prompt: routerPrompt });
@@ -9575,28 +9620,34 @@ ${routerAcademic ? `АКАДЕМИЧЕСКАЯ СПРАВКА ПО ГРАММА�
       console.error('Student AI router error:', errRoute.message);
     }
 
+    const looksLikeQuestionOrChat = /\?|(?:^|\s)(?:почему|зачем|как|что|когда|где|кто|какой|какая|какие|объясни|помоги|переведи|скажи|привет|здравств|спасибо|тест|оценк|получил)/i.test(trimmed);
     const detectedIntent = aiAnalysis?.intent || (
-      (isVoiceSubmission || /[a-zA-Z]{2,}/.test(trimmed) || /(?:^|\n)\s*\d+[.)\s]/.test(trimmed))
+      (!looksLikeQuestionOrChat && (isVoiceSubmission || /(?:^|\n)\s*[1-6][.)]\s*[A-Za-zА-Яа-я]/.test(trimmed)))
         ? 'homework_submission'
-        : 'off_topic_or_chat'
+        : (looksLikeQuestionOrChat ? 'topic_question' : 'off_topic_or_chat')
     );
 
-    // СЦЕНАРИЙ А: Вопрос ученика по теме урока / правилу / ДЗ ИЛИ любое свободное сообщение
-    if (detectedIntent === 'topic_question' || detectedIntent === 'off_topic_or_chat') {
+    // СЦЕНАРИЙ А: Помощь со школьным ДЗ, вопрос по английскому ИЛИ любое свободное сообщение ребёнка
+    if (detectedIntent === 'school_hw_help' || detectedIntent === 'topic_question' || detectedIntent === 'off_topic_or_chat') {
       let replyToStudent = aiAnalysis?.student_reply || '';
       if (!replyToStudent) {
         try {
           const fallbackFreePrompt = `Ты — добрый, умный и вдохновляющий ИИ-наставник по английскому для ученика ${actor.name} (${st.grade || 'школьник'}).
-Последняя тема урока: "${lastLs?.topic || 'Английский язык'}". Следующий урок: ${nextLessonInfo}.
+Контекст уроков ученика:
+${extractAllLessonMaterials(lastLs, st).slice(0, 3500)}
+Следующий урок: ${nextLessonInfo}.
 СТРОГОЕ ОГРАНИЧЕНИЕ ПО КЛАССУ И ТЕМЕ: Ученик учится в "${st.grade || 'школе'}", текущая тема — "${lastLs?.topic || 'Английский язык'}". НИКОГДА не давай грамматику старше программы ученика (например, для 4 класса и темы Present Simple КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНЫ Present Perfect, just/ever/yet, have/has + V3 и Present Perfect Continuous!).
 Ученик написал: "${studentText}".
-Ответь живо, понятно и проактивно на "ты" (до 900 символов, без звёздочек **): ответь на любой вопрос, предложи идею или мини-лайфхак, а если это орг. вопрос — скажи, что передал Игорю.`;
+Ответь живо, понятно и подробно на "ты" (до 1200 символов, без звёздочек ** и ###): ответь на ЛЮБОЙ вопрос ребёнка, если просит помочь со школьным упражнением — разбери правило и каждый пункт по шагам, а если это орг. вопрос — скажи, что передал Игорю.`;
           const freeRes = await executeFunctionCall('generate_lesson_plan', { prompt: fallbackFreePrompt });
           replyToStudent = freeRes?.generated_plan || '';
         } catch (_) {}
       }
       if (!replyToStudent) {
         replyToStudent = `👍 Принял твоё сообщение, *${actor.name}*! Я уже передал его преподавателю Игорю.`;
+      }
+      if (detectedIntent === 'school_hw_help' && !/наш\w*\s+(?:урок|карточ|репетитор)/i.test(replyToStudent)) {
+        replyToStudent += `\n\n📌 _Это помощь с твоим школьным заданием — наше ДЗ по уроку «${lastLs?.topic || 'Английский'}» считается отдельно по фото тетрадки!_ 😊`;
       }
       await sendCleanMessage(chatId, replyToStudent, {
         reply_markup: buildStudentKeyboard(st, lastLs, chatId)
@@ -9605,9 +9656,11 @@ ${routerAcademic ? `АКАДЕМИЧЕСКАЯ СПРАВКА ПО ГРАММА�
         await sendTtsAudio(chatId, aiAnalysis.tts_phrase.trim(), 'Произношение', '🔊 Послушай, как это звучит по-английски');
       }
 
-      const intentBadge = detectedIntent === 'topic_question'
-        ? '❓ *Вопрос ученика ПО ТЕМЕ УРОКА / ДЗ*'
-        : '💬 *Сообщение от ученика (орг. вопрос / вне темы)*';
+      const intentBadge = detectedIntent === 'school_hw_help'
+        ? '🎒 *Помощь со ШКОЛЬНЫМ ДЗ (наше ДЗ не зачтено)*'
+        : (detectedIntent === 'topic_question'
+            ? '❓ *Вопрос ученика ПО АНГЛИЙСКОМУ / УРОКУ*'
+            : '💬 *Сообщение от ученика (общение / орг. вопрос)*');
 
       const teacherCopy = `${intentBadge}: *${actor.displayLabel}*\n📊 *Готовность ДЗ:* ${currentProg.pct}% (Доступ к сдаче: ${currentProg.isReadyToSubmit ? 'ОТКРЫТ ✅' : 'ЗАКРЫТ 🔒'})\n${currentProg.groupBreakdownText ? `👥 *В группе:*\n${currentProg.groupBreakdownText}\n` : ''}✅ *Что сделано по ДЗ:* ${currentProg.doneList.join(', ') || 'Пока не приступал(а)'}\n⏳ *Что осталось:* ${currentProg.todoList.join(', ') || 'Ничего'}\n\n🗣 *Что написал ученик:*\n«${studentText}»\n\n💡 *Как бот объяснил / какие рекомендации дал:*\n${aiAnalysis?.explanation_given || 'Ответил по смыслу сообщения'}\n\n📨 *Полная копия ответа ученику:*\n${replyToStudent}`;
 
@@ -9739,7 +9792,28 @@ ${routerAcademic ? `АКАДЕМИЧЕСКАЯ СПРАВКА ПО ГРАММА�
   }
 
   try {
-    let textToProcess = msg.text;
+    let textToProcess = msg.text || msg.caption || '';
+    let adminImageBase64 = null;
+
+    // Поддержка фото и скриншотов от Игоря (чеки, расписания, документы, любые вопросы по картинке!)
+    if (msg.photo && msg.photo.length > 0) {
+      bot.sendChatAction(chatId, 'typing');
+      try {
+        const pIdx = msg.photo.length > 1 ? msg.photo.length - 2 : 0;
+        const pLink = await bot.getFileLink(msg.photo[pIdx].file_id);
+        adminImageBase64 = pLink;
+        const pRes = await fetch(pLink);
+        if (pRes.ok) {
+          const pBuf = await pRes.arrayBuffer();
+          adminImageBase64 = `data:image/jpeg;base64,${Buffer.from(pBuf).toString('base64')}`;
+        }
+      } catch (imgErr) {
+        console.warn('Admin photo download error:', imgErr.message);
+      }
+      if (!textToProcess) {
+        textToProcess = 'Внимательно посмотри на это изображение/скриншот, распознай суть и помоги по смыслу (если это чек/расход — предложи записать, если расписание/задача — предложи внести, если текст/английский — разбери).';
+      }
+    }
 
     // Обработка голосовых и видео-кружочков
     let fileId = null;
@@ -9931,8 +10005,8 @@ ${routerAcademic ? `АКАДЕМИЧЕСКАЯ СПРАВКА ПО ГРАММА�
     // Показываем "печатает..."
     bot.sendChatAction(chatId, 'typing');
 
-    // Получаем ответ от ИИ
-    const reply = await askAI(textToProcess);
+    // Получаем ответ от ИИ (включая Vision, если Игорь прислал фото или скриншот)
+    const reply = await askAI(textToProcess, '', adminImageBase64);
 
     // Сохраняем ответ ассистента (кроме технических заглушек, чтобы не засорять историю)
     if (reply && !/Не удалось получить ответ/i.test(reply)) {

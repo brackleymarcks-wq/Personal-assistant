@@ -1,4 +1,4 @@
-const CACHE_NAME = 'antigravity-v33';
+const CACHE_NAME = 'antigravity-v34';
 const ASSETS = [
   './',
   './index.html',
