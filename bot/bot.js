@@ -259,6 +259,23 @@ try {
 }
 
 const ADMIN_CHAT_ID = String(process.env.TELEGRAM_CHAT_ID || '521675050');
+// Отключаем спам-дублирование каждого рутинного действия детей и родителей в личку Игоря.
+// Важные события (подключение нового ученика/родителя, личное сообщение родителя, ошибки БД) продолжают приходить!
+const MIRROR_ROUTINE_TUTORING_ACTIONS = false;
+
+function formatTextbookNameForParentBot(rawUnit = '') {
+  const s = String(rawUnit || '').trim();
+  if (!s) return '';
+  if (/lapickaya|лапицк/i.test(s)) {
+    const gr = s.match(/(\d+)\s*k/i)?.[1] || '4';
+    return `Английский язык, ${gr} класс (Л. М. Лапицкая)`;
+  }
+  if (/yuhnel|юхнел/i.test(s)) {
+    const gr = s.match(/(\d+)\s*k/i)?.[1] || '6';
+    return `Английский язык, ${gr} класс (Н. В. Юхнель)`;
+  }
+  return s.replace(/_+/g, ' ').replace(/\s+/g, ' ').trim();
+}
 
 // [FIX] Админские команды (/finance, /lessons, /tasks и др.) раньше были доступны ЛЮБОМУ,
 // кто нашёл бота: ученик мог увидеть всех учеников, долги и финансы. Обёртка onText
@@ -1281,7 +1298,7 @@ async function recordLessonHwCompletionStreakBot(st, lesson = null, actor = null
         sendCleanMessage(studentChatId, `🎁 *НОВАЯ НАГРАДА, ${(actor?.name || targetSt.name).toUpperCase()}!* 🎉\nЗа *🔥 ${curStreak} полностью сданных ДЗ подряд* ты получаешь *+1 🛡️ Щит заморозки стрика*!\nТеперь в запасе: *${curShields}/3 🛡️*`).catch(() => {});
       }
     }
-    if (ADMIN_CHAT_ID) {
+    if (MIRROR_ROUTINE_TUTORING_ACTIONS && ADMIN_CHAT_ID) {
       let extraNote = '';
       if (shieldUsed) extraNote += `\n🛡️ Сработал Щит заморозки за пропущенное прошлое ДЗ («${prevHwLesson?.topic || 'урок'}»), осталось щитов: ${curShields}/3.`;
       if (resetFromMissed) extraNote += `\n⚠️ Прошлое ДЗ было пропущено без щитов в запасе — серия началась заново с 1.`;
@@ -1819,9 +1836,14 @@ async function sendParentLessonReportBot(st, lesson) {
   }
 
   const freshParentErrors = formatFreshErrorsForParentBot(doss.errors);
+  const nowMinskIso = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Minsk' });
+  const lsMinskIso = lesson?.date ? new Date(lesson.date).toLocaleDateString('sv-SE', { timeZone: 'Europe/Minsk' }) : nowMinskIso;
+  const isLessonToday = !lesson?.date || lsMinskIso === nowMinskIso;
   const dayIntro = (!dateStr || dateStr === 'сегодня')
     ? `Сегодня провели занятие по английскому с *${stNameWith}*.`
-    : `Сегодня (${dateStr}) провели занятие по английскому с *${stNameWith}*.`;
+    : (isLessonToday
+        ? `Сегодня (${dateStr}) провели занятие по английскому с *${stNameWith}*.`
+        : `${dateStr.charAt(0).toUpperCase() + dateStr.slice(1)} провели занятие по английскому с *${stNameWith}*.`);
 
   if (!aiReport) {
     const prompt = `Ты — вежливый преподаватель английского языка Игорь. Составь КОРОТКИЙ (до 550 символов) структурированный отчёт для родителя ученика ${st.name} (${st.grade || ''}) по итогам проведённого урока (${dateStr}).\nОбращение строго: "${greeting}" (НИКОГДА не обращайся к родителю по имени ребёнка!).\nТема урока: "${lesson?.topic || 'Практика английского по программе'}".\nАктивный словарь: "${cleanVocab || 'по теме урока'}".\nСвежие зоны роста (только актуальное; если пусто — напиши, что прошлые ошибки успешно закрыты и закрепляем тему урока): "${freshParentErrors || 'прошлые ошибки отработаны, закрепляем новую тему урока'}".\nНовое домашнее задание (краткий контекст, НЕ копируй его целиком и НЕ пиши "Привет, ${st.name}"): "${rawHw ? rawHw.slice(0, 300) : 'повторить лексику урока'}".\nСтруктура: 1) ${greeting} + ${dayIntro.replace(/\*/g, '')} 2) 📚 Тема урока. 3) ✅ Что получилось хорошо. 4) 🎯 Над чем работаем / закрепление. 5) 📌 Новое ДЗ (1-2 строки: 10-15 минут, слова/тест в боте + письменное задание в тетради с фото). НЕ пиши блок статистики прошлого ДЗ и стрика — система добавит точные цифры автоматически!`;
@@ -1874,7 +1896,7 @@ async function sendParentLessonReportBot(st, lesson) {
 
     // Duplicate exact copy to teacher/admin so teacher sees word-for-word what parent sees
     const adminId = CHAT_ID || ADMIN_CHAT_ID;
-    if (adminId && !parentIds.includes(String(adminId))) {
+    if (MIRROR_ROUTINE_TUTORING_ACTIONS && adminId && !parentIds.includes(String(adminId))) {
       try {
         const adminRepHeader = `👀 *[Копия для преподавателя — так это видит родитель ${st.name} в Telegram]:*\n\n`;
         await sendCleanMessage(adminId, adminRepHeader + aiReport, { reply_markup: { inline_keyboard: kb } });
@@ -2809,9 +2831,11 @@ async function buildStudentAnalyticsAndProgressReport(st, options = { forParent:
 
   let text = '';
   if (options.forParent) {
-    text += `📊 *Отчёт об успеваемости и дисциплине ДЗ: ${st.name}*\n`;
+    const pGreet = getParentGreetingBot(st, doss, options.parentChatId || null);
+    text += `${pGreet}\n📊 *Отчёт об успеваемости и дисциплине ДЗ: ${st.name}*\n`;
     if (st.grade) text += `🎓 Уровень / класс: ${st.grade}\n`;
-    if (doss.unit) text += `📖 Программа: ${doss.unit}\n`;
+    const cleanUnitName = formatTextbookNameForParentBot(doss.unit);
+    if (cleanUnitName) text += `📖 Программа: ${cleanUnitName}\n`;
     text += `\n━━━━━━━━━━━━━━\n`;
     text += `📈 *1. ОБЩАЯ СТАТИСТИКА ЗАНЯТИЙ И ДЗ:*\n`;
     text += `• 📚 *Всего проведено уроков:* ${conducted.length}\n`;
@@ -2853,17 +2877,11 @@ async function buildStudentAnalyticsAndProgressReport(st, options = { forParent:
     }
 
     if (doss.errors || warmupErrors) {
-      const cleanErrForParent = (doss.errors || '')
-        .split(/\s*\|\s*/)
-        .map(s => s.trim())
-        .filter(s => s && !/^ТГ(?:\s*\([^)]+\))?:/i.test(s))
-        .join('; ')
-        .slice(0, 350);
-      if (cleanErrForParent || warmupErrors) {
+      const cleanErrForParent = formatFreshErrorsForParentBot(doss.errors);
+      if (cleanErrForParent) {
         text += `\n━━━━━━━━━━━━━━\n`;
-        text += `💡 *4. ЗОНЫ РОСТА И НАД ЧЕМ РАБОТАЕМ:*\n`;
-        if (cleanErrForParent) text += `• По урокам: ${cleanErrForParent}\n`;
-        if (warmupErrors) text += `• По ответам в тренажёре бота:\n${warmupErrors.split('\n').slice(0, 3).join('\n').slice(0, 350)}\n`;
+        text += `💡 *4. АКТУАЛЬНЫЕ ЗОНЫ РОСТА:*\n`;
+        text += `• Над чем работаем сейчас: ${cleanErrForParent}\n`;
       }
     }
 
@@ -4229,7 +4247,7 @@ ${presSnap ? 'Презентация: ' + presSnap.slice(0, 1200) : ''}`;
 
     // Duplicate exact copy to teacher/admin so teacher sees word-for-word what the student receives
     const adminId = CHAT_ID || ADMIN_CHAT_ID;
-    if (adminId && !targetIds.includes(String(adminId))) {
+    if (MIRROR_ROUTINE_TUTORING_ACTIONS && adminId && !targetIds.includes(String(adminId))) {
       try {
         if (cards.length > 0) {
           await sendCardsToChat(adminId, cards, `🖼 [Копия для преподавателя] Карточки ДЗ для ${st.name}`).catch(() => {});
@@ -4309,7 +4327,7 @@ async function processLessonQueues() {
           for (const pid of pIds) {
             await sendCleanMessage(pid, customReport, { reply_markup: { inline_keyboard: kb } }).then(() => { delivered = true; }).catch(() => {});
           }
-          if (adminId && delivered) {
+          if (MIRROR_ROUTINE_TUTORING_ACTIONS && adminId && delivered) {
             const adminRepHeader = `👀 [Копия для преподавателя — так это видит родитель ${pls.students.name} в Telegram]:\n\n`;
             await sendCleanMessage(adminId, adminRepHeader + customReport, { reply_markup: { inline_keyboard: kb } }).catch(() => {});
           }
@@ -7083,8 +7101,8 @@ function isExplicitSchoolCaptionOrSessionBot(chatId, caption = '') {
   return schoolHwReqFresh || (!!cap && explicitSchoolRegex.test(cap));
 }
 
-async function sendStudentMediaCopyToAdminBot(mediaKind, fileId, options = {}) {
-  if (!fileId) return;
+async function sendStudentMediaCopyToAdminBot(mediaKind, fileId, options = {}, forceAlert = false) {
+  if (!fileId || (!MIRROR_ROUTINE_TUTORING_ACTIONS && !forceAlert)) return;
   if (mediaKind === 'document') {
     await bot.sendDocument(ADMIN_CHAT_ID, fileId, options).catch(() => {
       const plainOpts = { ...options };
@@ -7163,10 +7181,12 @@ ${submission.kind === 'text_doc' ? `\nСОДЕРЖИМОЕ ДОКУМЕНТА У
     await sendStudentMediaCopyToAdminBot(mediaKind, fileId, {
       caption: `🎒 [ШКОЛЬНОЕ ДЗ — проверено ботом автоматически, наше ДЗ НЕ зачтено]\n👤 Ученик: ${actor.displayLabel}${caption ? `\n💬 Подпись: «${caption}»` : ''}`
     });
-    await sendCleanMessage(ADMIN_CHAT_ID,
-      `🎒 [Авторазбор ШКОЛЬНОГО ДЗ для ${actor.displayLabel}]:\n\n${schoolFeedback}`,
-      { reply_markup: { inline_keyboard: [[{ text: '🎤 Ответить ученику (по желанию)', callback_data: `teacher_reply_st:${st.id}` }]] } }
-    ).catch(() => {});
+    if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
+      await sendCleanMessage(ADMIN_CHAT_ID,
+        `🎒 [Авторазбор ШКОЛЬНОГО ДЗ для ${actor.displayLabel}]:\n\n${schoolFeedback}`,
+        { reply_markup: { inline_keyboard: [[{ text: '🎤 Ответить ученику (по желанию)', callback_data: `teacher_reply_st:${st.id}` }]] } }
+      ).catch(() => {});
+    }
     return;
   }
 
@@ -7263,10 +7283,12 @@ ${submission.kind === 'text_doc' ? `ТЕКСТ ПРИСЛАННОГО УЧЕНИ
     await sendStudentMediaCopyToAdminBot(mediaKind, fileId, {
       caption: `🎒 [ШКОЛЬНОЕ ДЗ — проверено ботом автоматически, наше ДЗ НЕ зачтено]\n👤 Ученик: ${actor.displayLabel}${caption ? '\n💬 Подпись: ' + caption : ''}`
     });
-    await sendCleanMessage(ADMIN_CHAT_ID,
-      `🎒 [Авторазбор ШКОЛЬНОГО ДЗ для ${actor.displayLabel}]:\n\n${schoolFeedback}`,
-      { reply_markup: { inline_keyboard: [[{ text: '🎤 Ответить ученику (по желанию)', callback_data: `teacher_reply_st:${st.id}` }]] } }
-    ).catch(() => {});
+    if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
+      await sendCleanMessage(ADMIN_CHAT_ID,
+        `🎒 [Авторазбор ШКОЛЬНОГО ДЗ для ${actor.displayLabel}]:\n\n${schoolFeedback}`,
+        { reply_markup: { inline_keyboard: [[{ text: '🎤 Ответить ученику (по желанию)', callback_data: `teacher_reply_st:${st.id}` }]] } }
+      ).catch(() => {});
+    }
     return;
   }
 
@@ -7394,12 +7416,14 @@ ${submission.kind === 'text_doc' ? `ТЕКСТ ПРИСЛАННОГО УЧЕНИ
     parse_mode: 'Markdown'
   });
 
-  const teacherOcrCopy = `📨 *Автономная ОС бота по письменному ДЗ (${actor.displayLabel}):*\n📊 *Готовность ДЗ:* ${updatedProg.pct}% (${submissionStatusText})\n${updatedProg.groupBreakdownText ? `👥 *В группе:*\n${updatedProg.groupBreakdownText}\n` : ''}✅ *Сделано:* ${updatedProg.doneList.join(', ')}\n⏳ *Осталось:* ${updatedProg.todoList.join(', ') || 'Ничего'}\n\n🤖 *Текст ОС, отправленный ученику:*\n${finalOcrText}${photoPersistenceWarning}`;
-  const infoKb = [[{ text: '🎤 Ответить ученику (по желанию)', callback_data: `teacher_reply_st:${st.id}` }]];
-  await bot.sendMessage(ADMIN_CHAT_ID, teacherOcrCopy, {
-    parse_mode: 'Markdown',
-    reply_markup: { inline_keyboard: infoKb }
-  }).catch(() => bot.sendMessage(ADMIN_CHAT_ID, teacherOcrCopy, { reply_markup: { inline_keyboard: infoKb } }));
+  if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
+    const teacherOcrCopy = `📨 *Автономная ОС бота по письменному ДЗ (${actor.displayLabel}):*\n📊 *Готовность ДЗ:* ${updatedProg.pct}% (${submissionStatusText})\n${updatedProg.groupBreakdownText ? `👥 *В группе:*\n${updatedProg.groupBreakdownText}\n` : ''}✅ *Сделано:* ${updatedProg.doneList.join(', ')}\n⏳ *Осталось:* ${updatedProg.todoList.join(', ') || 'Ничего'}\n\n🤖 *Текст ОС, отправленный ученику:*\n${finalOcrText}${photoPersistenceWarning}`;
+    const infoKb = [[{ text: '🎤 Ответить ученику (по желанию)', callback_data: `teacher_reply_st:${st.id}` }]];
+    await bot.sendMessage(ADMIN_CHAT_ID, teacherOcrCopy, {
+      parse_mode: 'Markdown',
+      reply_markup: { inline_keyboard: infoKb }
+    }).catch(() => bot.sendMessage(ADMIN_CHAT_ID, teacherOcrCopy, { reply_markup: { inline_keyboard: infoKb } }));
+  }
 }
 
 // Student document handler (uncompressed images, DOCX, PPTX, TXT, PDF — 100% autonomous verification)
@@ -7497,98 +7521,7 @@ bot.on('document', async (msg) => {
 bot.on('photo', async (msg) => {
   var chatId = msg.chat.id;
   if (String(chatId) !== ADMIN_CHAT_ID) {
-    const parentFound = await findParentByTgChatId(chatId);
-    if (parentFound) {
-      const pSt = parentFound.student;
-      const pDoss = parseStudentDossierBot(pSt);
-      let parentInput = msg.text || '';
-      if (!parentInput && (msg.voice || msg.video_note)) {
-        try {
-          const fId = msg.voice ? msg.voice.file_id : msg.video_note.file_id;
-          const fExt = msg.voice ? 'ogg' : 'mp4';
-          const fLink = await bot.getFileLink(fId);
-          const fRes = await fetch(fLink);
-          if (fRes.ok) {
-            const fBuf = await fRes.arrayBuffer();
-            parentInput = (await transcribeAudio(fBuf, `parent_${pSt.id}.${fExt}`)) || '';
-          }
-        } catch (_) {}
-      }
-
-      const isPaymentQuery = /(?:сколько\s+(?:я\s+|мы\s+|нам\s+)?долж|к\s+оплат|неоплачен|не\s+оплачен|оплат[аыуеи]|долг|сколько\s+(?:за|по)\s+урок|стоимость|баланс|расч[её]т|перевест[иь]|на\s+карт|сумм[ауе]|рубл|\bруб\b|\bbyn\b|вышло\s+за|за\s+какие\s+(?:числ|дат|дн))/i.test(parentInput || '');
-      const parentKb = {
-        inline_keyboard: buildParentKeyboard(pSt.id)
-      };
-
-      if (isPaymentQuery) {
-        const payInfo = await buildParentPaymentStatusMessage(pSt);
-        await sendCleanMessage(chatId, payInfo.text, { reply_markup: parentKb });
-        await bot.sendMessage(ADMIN_CHAT_ID, `💳 *Запрос по оплате от родителя ученика ${pSt.name}:*\n💬 «${parentInput}»\n\n🤖 *Бот выдал точный расчёт:*\nНеоплаченных уроков: *${payInfo.unpaidCount}* | Итого: *${payInfo.totalAmount} BYN*`, { parse_mode: 'Markdown' }).catch(() => {});
-        await bot.forwardMessage(ADMIN_CHAT_ID, chatId, msg.message_id).catch(() => {});
-        return;
-      }
-
-      const pGreeting = getParentGreetingBot(pSt, pDoss, chatId);
-      let smartParentReply = '';
-      if (parentInput && parentInput.trim()) {
-        try {
-          bot.sendChatAction(chatId, 'typing');
-          const { data: recentConducted } = await db.from('lessons').select('*').eq('student_id', pSt.id).eq('status', 'Проведен').order('date', { ascending: false }).limit(8);
-          const lastLsP = (recentConducted || []).find(l => cleanHomeworkTextBot(l.homework || '').length > 5) || (recentConducted || [])[0] || await getLatestLessonWithMaterials(pSt.id);
-          const { data: nextLsP } = await db.from('lessons').select('date, topic').eq('student_id', pSt.id).eq('status', 'Запланирован').order('date', { ascending: true }).limit(1).maybeSingle();
-          const hwSumP = getHwCompletionSummary(pSt, lastLsP);
-          const payInfoP = await buildParentPaymentStatusMessage(pSt);
-          const nextDateP = nextLsP ? new Date(nextLsP.date).toLocaleString('ru-RU', { timeZone: 'Europe/Minsk', weekday: 'short', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : 'по расписанию (уточнит Игорь)';
-          const freshHwClean = cleanHomeworkTextBot(lastLsP?.homework || '').slice(0, 700);
-          const reportsHistory = (recentConducted || []).map(l => {
-            const ds = new Date(l.date).toLocaleDateString('ru-RU', { timeZone: 'Europe/Minsk', day: 'numeric', month: 'long' });
-            const hs = getHwCompletionSummary(pSt, l);
-            const debM = (l.homework || '').match(/\[ДЕБРИФИНГ\]:([\s\S]*?)\[\/ДЕБРИФИНГ\]/);
-            const repM = (l.homework || '').match(/\[ОТЧЕТ_РОДИТЕЛЮ\]:([\s\S]*?)\[\/ОТЧЕТ_РОДИТЕЛЮ\]/);
-            const note = (debM?.[1] || (!/Шаг\s*1\./i.test(repM?.[1] || '') ? repM?.[1] : '') || '').replace(/\s+/g, ' ').trim().slice(0, 140);
-            return `- ${ds}: "${(l.topic || 'Практика').replace(/_+/g, ' ')}" | ДЗ: ${hs.canSubmit ? 'сдано 100%' : hs.pct + '%'}${note ? ' | Итог: ' + note : ''}`;
-          }).join('\n');
-
-          const pPrompt = `Ты — умный, вежливый и внимательный ассистент преподавателя английского языка Игоря.
-Тебе написал РОДИТЕЛЬ ученика: ${pSt.name} (${pSt.grade || ''}).
-ОБРАЩЕНИЕ К РОДИТЕЛЮ: "${pGreeting}" (НИКОГДА не обращайся к родителю именем ребёнка!).
-КОНТЕКСТ ПО УЧЕНИКУ:
-- Постоянное расписание: ${pDoss.schedule || 'по договорённости'}
-- Ближайший запланированный урок: ${nextDateP}
-- Последняя тема проведённого урока: "${(lastLsP?.topic || 'Практика английского').replace(/_+/g, ' ')}"
-- Текст свежего ДЗ: "${freshHwClean || 'не задавалось'}"
-- Прогресс ребёнка по свежему ДЗ: ${hwSumP.pct}% (${hwSumP.canSubmit ? 'сдано/готово ✅' : 'в процессе 🔒'}). Сделано: ${hwSumP.doneText}. Осталось: ${hwSumP.leftText}. ${hwSumP.groupBreakdownText || ''}
-- История последних проведённых уроков и отчётов:
-${reportsHistory || 'пока нет проведённых уроков'}
-- Оплата: неоплаченных проведённых уроков ${payInfoP.unpaidCount}, сумма к оплате ${payInfoP.totalAmount} BYN (стоимость 1 урока: ${Number(pSt.price) || 0} BYN)
-- Серия активности (Streak): ${pDoss.streak || 0} дн. | Щиты заморозки: ${pDoss.shields ?? 1}/3
-- Типичные ошибки / над чем работаем: ${pDoss.errors || 'грамматика и разговорная практика'}
-
-СООБЩЕНИЕ РОДИТЕЛЯ: "${parentInput}"
-
-ТВОЯ ЗАДАЧА:
-Ответь родителю тепло, на "Вы", по делу и с заботой (до 900 символов, без звёздочек **; начинай строго с «${pGreeting}»; говори о ребёнке в 3-м лице; КОНФИДЕНЦИАЛЬНОСТЬ: ты знаешь информацию ТОЛЬКО об этом одном ученике и НИКОГДА не обсуждаешь других учеников):
-- Если спрашивают про все отчёты, прошлые уроки, свежее ДЗ, прогресс ребёнка, расписание, успехи, ошибки или как помочь дома — дай точный, развёрнутый ответ на основе реальных данных выше!
-- Если вопрос требует личного решения преподавателя (перенос урока, индивидуальная просьба) — ответь вежливо, что уже передал информацию Игорю и он скоро ответит лично.
-- В конце напомни, что полные отчёты, свежее ДЗ и баланс всегда доступны по кнопкам ниже.`;
-          const pRes = await executeFunctionCall('generate_lesson_plan', { prompt: pPrompt });
-          if (pRes?.generated_plan) smartParentReply = pRes.generated_plan;
-        } catch (_) {}
-      }
-
-      const finalParentMsg = smartParentReply || `${pGreeting} Я передал ваше сообщение преподавателю Игорю (по ученику ${pSt.name}).`;
-      await sendCleanMessage(chatId, finalParentMsg, { reply_markup: parentKb });
-      await bot.sendMessage(ADMIN_CHAT_ID, `👨‍👩‍👧 *Сообщение от родителя ученика ${pSt.name}:*\n💬 «${parentInput || '[Медиа/Голосовое]'}»\n\n🤖 *Как бот ответил родителю:*\n${finalParentMsg}`, { parse_mode: 'Markdown' }).catch(() => {});
-      await bot.forwardMessage(ADMIN_CHAT_ID, chatId, msg.message_id).catch(() => {});
-      return;
-    }
-    const found = await findStudentByTgChatId(chatId);
-    if (!found) {
-      const autoParent = await tryAutoBindParentByUsername(chatId, msg.from);
-      if (autoParent) return;
-      return bot.sendMessage(chatId, '🔒 Доступ только по ссылке-приглашению преподавателя.');
-    }
-    // Фото от ученика обрабатывается комплексно (с ИИ-проверкой рукописи, 75% прогрессом и копией учителю) в едином обработчике bot.on('message') ниже
+    // Фото от родителей и учеников обрабатываются в едином bot.on('message') ниже (без дублирования ответов!)
     return;
   }
   var chatId = msg.chat.id;
@@ -7971,7 +7904,7 @@ bot.on('callback_query', async (query) => {
       if (!st) return bot.answerCallbackQuery(query.id, { text: 'Профиль не найден', show_alert: true });
       if (!isChatAuthorizedForStudent(chatId, st)) return bot.answerCallbackQuery(query.id, { text: '🔒 Доступ к данным другого ученика запрещён', show_alert: true });
       await bot.answerCallbackQuery(query.id, { text: '📊 Формирую полный отчёт об успеваемости и ДЗ...' });
-      const rep = await buildStudentAnalyticsAndProgressReport(st, { forParent: true });
+      const rep = await buildStudentAnalyticsAndProgressReport(st, { forParent: true, parentChatId: chatId });
       await sendCleanMessage(chatId, rep.text, {
         reply_markup: {
           inline_keyboard: buildParentKeyboard(st.id)
@@ -8012,9 +7945,17 @@ bot.on('callback_query', async (query) => {
         const debMatch = rawHw.match(/\[ДЕБРИФИНГ\]:([\s\S]*?)\[\/ДЕБРИФИНГ\]/);
         let note = '';
         if (repMatch && repMatch[1].trim() && !/Шаг\s*1\./i.test(repMatch[1])) {
-          note = repMatch[1].trim().replace(/\s+/g, ' ').slice(0, 220);
+          note = cleanHomeworkTextBot(repMatch[1].trim());
         } else if (debMatch && debMatch[1].trim()) {
-          note = debMatch[1].trim().replace(/\s+/g, ' ').slice(0, 220);
+          note = cleanHomeworkTextBot(debMatch[1].trim());
+        }
+        if (note) {
+          note = note
+            .replace(/^Здравствуйте[^!\n]*[!\n]?\s*/i, '')
+            .replace(/[*_`#]+/g, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 220);
         }
         const hasAssigned = lessonHadAssignedHwBot(rawHw);
         let hwLine = 'ℹ️ Без отдельного письменного ДЗ';
@@ -8169,14 +8110,12 @@ bot.on('callback_query', async (query) => {
         return bot.answerCallbackQuery(query.id, { text: 'У ученика не привязан ТГ родителя или семьи!', show_alert: true });
       }
       await bot.answerCallbackQuery(query.id, { text: '👨‍👩‍👧 Отправляю полный отчёт родителю...' });
-      const rep = await buildStudentAnalyticsAndProgressReport(st, { forParent: true });
       const pIds = String(targetParentId).split(',').map(s => s.trim()).filter(Boolean);
       for (const pid of pIds) {
+        const rep = await buildStudentAnalyticsAndProgressReport(st, { forParent: true, parentChatId: pid });
         await sendCleanMessage(pid, rep.text, {
           reply_markup: {
-            inline_keyboard: [
-              [{ text: '📚 Посмотреть текущее ДЗ ребёнка', callback_data: `parent_view_hw:${st.id}` }]
-            ]
+            inline_keyboard: buildParentKeyboard(st.id)
           }
         }).catch(() => {});
       }
@@ -8407,6 +8346,7 @@ ${pickedWordsInstruction}
       }
 
       // Full verbatim copy + readiness report to Igor (teacher)
+      if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
       await sendCleanMessage(ADMIN_CHAT_ID,
         (isParentViewer
           ? `👀 [Родитель ученика ${st.name} посмотрел(а) «🔤 Слова урока» (Порция #${prog.wordsBatch}) — прогресс ДЗ ребёнка не изменён]\n\n`
@@ -8417,6 +8357,7 @@ ${pickedWordsInstruction}
             `⏳ Что ещё осталось:\n• ${hwStatus.leftText}\n\n`) +
         `📩 Полный текст:\n${rawText}`
       ).catch(() => {});
+      }
     } catch (e) {
       bot.answerCallbackQuery(query.id, { text: 'Ошибка: ' + e.message, show_alert: true });
     }
@@ -8508,6 +8449,7 @@ ${materialsText || `Тема: "${lastLs?.topic || 'English Verbs'}"`}
       await sendCleanMessage(chatId, `${rawText}${persistenceNote}`, { reply_markup: { inline_keyboard: kb } });
 
       // Full verbatim copy + readiness report to Igor (teacher)
+      if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
       await sendCleanMessage(ADMIN_CHAT_ID,
         `👀 [Копия для преподавателя — ${actor.displayLabel} нажал(а) «⚡ 5 глаголов» (Порция #${prog.verbsBatch})]:\n` +
         `📊 Готовность ДЗ: ${hwStatus.pct}% (${hwStatus.canSubmit ? 'Готов к сдаче ✅' : 'Нужно минимум 75% 🔒'})\n` +
@@ -8516,6 +8458,7 @@ ${materialsText || `Тема: "${lastLs?.topic || 'English Verbs'}"`}
         `⏳ Что ещё осталось:\n• ${hwStatus.leftText}\n\n` +
         `📩 Полный текст, отправленный ученику:\n${rawText}`
       ).catch(() => {});
+      }
     } catch (e) {
       bot.answerCallbackQuery(query.id, { text: 'Ошибка: ' + e.message, show_alert: true });
     }
@@ -8633,6 +8576,7 @@ ${materialsText || `Тема: "${lastLs?.topic || 'English Verbs'}"`}
         await sendTtsAudio(chatId, engExamples.join('. '), `Примеры: ${lastLs?.topic || 'Правило урока'}`, '🔊 Послушай, как звучат примеры из правила на английском');
       }
 
+      if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
       await sendCleanMessage(ADMIN_CHAT_ID,
         `👀 [Копия для преподавателя — ${actor.displayLabel} изучил(а) «📖 Правило урока» (${rewardNote})${academicRef ? ` • 🌐 ${academicRef.sourceName}` : ''}]:\n` +
         `📊 Готовность ДЗ: ${hwStatus.pct}% (${hwStatus.canSubmit ? 'Готов к сдаче ✅' : 'Нужно минимум 75% + 📸 фото 🔒'})\n` +
@@ -8641,6 +8585,7 @@ ${materialsText || `Тема: "${lastLs?.topic || 'English Verbs'}"`}
         `⏳ Что ещё осталось:\n• ${hwStatus.leftText}\n\n` +
         `📩 Полный текст объяснения правила, отправленный ученику:\n${fullGrammarMsg}`
       ).catch(() => {});
+      }
     } catch (e) {
       bot.answerCallbackQuery(query.id, { text: 'Ошибка: ' + e.message, show_alert: true });
     }
@@ -8888,6 +8833,7 @@ ${materialsText || `Тема урока: "${lastLs?.topic || 'English'}"`}
       schedulePersistBotSessions();
 
       const hwStatus = getHwCompletionSummary(st, lastLs, chatId, query.from);
+      if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
       await sendCleanMessage(ADMIN_CHAT_ID,
         `👀 [Копия для преподавателя — ${actor.displayLabel} запустил(а) «📝 Тестик по уроку» (Раунд #${prog.quizRound})]:\n` +
         `📚 Тема: ${lastLs?.topic || 'Английский'}\n` +
@@ -8896,6 +8842,7 @@ ${materialsText || `Тема урока: "${lastLs?.topic || 'English'}"`}
         `📩 Вопросы, отправленные ученику:\n\n` +
         pollSummaryForTeacher.join('\n\n')
       ).catch(() => {});
+      }
     } catch (e) {
       bot.answerCallbackQuery(query.id, { text: 'Ошибка: ' + e.message, show_alert: true });
     }
@@ -8954,6 +8901,7 @@ ${materialsText || `Слова: "${doss.vocab || 'mystery, puzzle, hero, power'}
         reply_markup: buildStudentKeyboard(st, lastLs, chatId)
       });
 
+      if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
       await sendCleanMessage(ADMIN_CHAT_ID,
         `👀 [Копия для преподавателя — ${actor.displayLabel} запустил(а) «🎮 Мини-игру»]:\n` +
         `📊 Готовность ДЗ: ${hwStatus.pct}% (${hwStatus.canSubmit ? 'Готов к сдаче ✅' : 'Нужно минимум 75% 🔒'})\n` +
@@ -8962,6 +8910,7 @@ ${materialsText || `Слова: "${doss.vocab || 'mystery, puzzle, hero, power'}
         `⏳ Что ещё осталось:\n• ${hwStatus.leftText}\n\n` +
         `📩 Полный текст игры, отправленный ученику:\n${text}`
       ).catch(() => {});
+      }
     } catch (e) {
       bot.answerCallbackQuery(query.id, { text: 'Ошибка: ' + e.message, show_alert: true });
     }
@@ -9048,6 +8997,7 @@ ${materialsText || `Слова: "${doss.vocab || 'mystery, puzzle, hero, power'}
 
           // Throttle teacher copy: 1st word, every 5th word, or deck completion (prevents 50+ spam messages)
           if (progressSaved && knownCard && (prog.cardsKnown === 1 || prog.cardsKnown % 5 === 0 || deckCompleted)) {
+            if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
             await sendCleanMessage(ADMIN_CHAT_ID,
               `🃏 [Копия для преподавателя — ${actor.displayLabel} (${userName}) — флеш-карточки (${prog.cardsKnown} слов)]:\n` +
               `🇬🇧 Последнее слово: ${knownCard.en} ${knownCard.ipa || ''} — ${knownCard.ru}\n` +
@@ -9057,6 +9007,7 @@ ${materialsText || `Слова: "${doss.vocab || 'mystery, puzzle, hero, power'}
               `✅ Сделано:\n• ${hwStatus.doneText}\n` +
               `⏳ Осталось:\n• ${hwStatus.leftText}`
             ).catch(() => {});
+            }
           }
         } else {
           await bot.answerCallbackQuery(query.id, { text: `✅ Это слово уже в копилке! Переходим к следующему 👉` });
@@ -9289,7 +9240,9 @@ ${materialsText || `Слова: "${doss.vocab || 'mystery, puzzle, hero, power'}
       const lastLs = await getLatestLessonWithMaterials(st.id);
       const msgText = buildStudentInnovationsAndShieldMessage(st, actor);
       await sendCleanMessage(chatId, msgText, { reply_markup: buildStudentKeyboard(st, lastLs, chatId) });
+      if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
       await bot.sendMessage(ADMIN_CHAT_ID, `👀 *${actor.displayLabel}* открыл(а) раздел *«🛡️ Нововведения и Щит заморозки»*!`, { parse_mode: 'Markdown' }).catch(() => {});
+      }
     } catch (e) {
       bot.answerCallbackQuery(query.id, { text: 'Ошибка: ' + e.message, show_alert: true });
     }
@@ -9415,7 +9368,9 @@ ${materialsText.slice(0, 3000)}
       if (engLines.length > 0) {
         await sendTtsAudio(chatId, engLines.join('. '), `Speaking Challenge: ${actor.name}`, '🔊 Сначала послушай, как звучат эти 3 фразы, а затем запиши своё голосовое!');
       }
-      await sendCleanMessage(ADMIN_CHAT_ID, `🎤 [Копия для преподавателя]: ${actor.displayLabel} запустил(а) Голосовой челлендж на 15 секунд:\n\n${vcText}`).catch(() => {});
+      if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
+        await sendCleanMessage(ADMIN_CHAT_ID, `🎤 [Копия для преподавателя]: ${actor.displayLabel} запустил(а) Голосовой челлендж на 15 секунд:\n\n${vcText}`).catch(() => {});
+      }
     } catch (e) {
       bot.answerCallbackQuery(query.id, { text: 'Ошибка: ' + e.message, show_alert: true });
     }
@@ -9472,7 +9427,9 @@ ${materialsText.slice(0, 3000)}
       if (enPhrase) {
         await sendTtsAudio(chatId, enPhrase, 'Roleplay', '🔊 Послушай реплику персонажа');
       }
+      if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
       await sendCleanMessage(ADMIN_CHAT_ID, `🎭 [Копия для преподавателя]: ${actor.displayLabel} начал(а) 3-ходовую Мини-ролевку:\n\n${cleanRp}`).catch(() => {});
+      }
     } catch (e) {
       bot.answerCallbackQuery(query.id, { text: 'Ошибка: ' + e.message, show_alert: true });
     }
@@ -9561,14 +9518,15 @@ ${materialsText.slice(0, 3000)}
       // [FIX] parentTgId может быть списком через запятую — отправляем каждому родителю отдельно
       const parentIds = String(doss.parentTgId).split(',').map(s => s.trim()).filter(Boolean);
       for (const pid of parentIds) {
-        await bot.sendMessage(pid, toSend, {
-          parse_mode: 'Markdown',
+        const personalGreeting = getParentGreetingBot(st, doss, pid);
+        const personalText = /^Здравствуйте[^\n]*/m.test(toSend)
+          ? toSend.replace(/^Здравствуйте[^\n]*/m, personalGreeting)
+          : `${personalGreeting}\n${toSend}`;
+        await sendCleanMessage(pid, personalText, {
           reply_markup: {
-            inline_keyboard: [
-              [{ text: '📚 Посмотреть текущее ДЗ ребёнка', callback_data: `parent_view_hw:${st.id}` }]
-            ]
+            inline_keyboard: buildParentKeyboard(st.id)
           }
-        }).catch(() => bot.sendMessage(pid, toSend));
+        }).catch(() => {});
       }
 
       await bot.sendMessage(chatId, `✅ Отчёт успешно доставлен родителю ученика *${st.name}* в Telegram!`, { parse_mode: 'Markdown' });
@@ -9600,7 +9558,9 @@ ${materialsText.slice(0, 3000)}
       activeStudentQuizzes.set(String(chatId), { quizText, studentName: st.name, studentId: st.id, lessonId: lastLs?.id || '', createdAt: Date.now() });
       schedulePersistBotSessions();
       await bot.sendMessage(chatId, `🎯 *Мини-тренажёр слов (${st.name}):*\n\n${quizText}`, { parse_mode: 'Markdown' }).catch(() => bot.sendMessage(chatId, quizText));
+      if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
       await sendCleanMessage(ADMIN_CHAT_ID, `👀 [Копия для преподавателя — ${st.name} открыл(а) «🎯 Мини-тренажёр слов»]:\n\n${quizText}`).catch(() => {});
+      }
     } catch (e) {
       bot.answerCallbackQuery(query.id, { text: 'Ошибка: ' + e.message, show_alert: true });
     }
@@ -9695,7 +9655,9 @@ ${shwAcademic ? `\nАКАДЕМИЧЕСКАЯ СПРАВКА (${shwAcademic.sour
       await sendCleanMessage(req.chatId, studentMsg);
 
       const adminCopy = `👀 *[Копия ответа ученику ${req.studentName} по школьному ДЗ${shwAcademic ? ` • 🌐 ${shwAcademic.sourceName}` : ''}]:*\n\n${explanation}`;
+      if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
       await sendCleanMessage(ADMIN_CHAT_ID, adminCopy);
+      }
       return;
     }
   } else if (data === 'student_my_hw') {
@@ -9773,13 +9735,15 @@ ${shwAcademic ? `\nАКАДЕМИЧЕСКАЯ СПРАВКА (${shwAcademic.sour
         const kbMarkup = st ? buildStudentKeyboard(st, ls, chatId, query.from) : undefined;
         await bot.sendMessage(chatId, gateMsg, { parse_mode: 'Markdown', reply_markup: kbMarkup }).catch(() => bot.sendMessage(chatId, gateMsg));
 
-        const groupExtra = hwStatus.groupBreakdownText ? `\n\n${hwStatus.groupBreakdownText}` : '';
-        await sendCleanMessage(ADMIN_CHAT_ID,
-          `🔒 [Контроль обязательного фото ДЗ] ${actor.displayLabel} нажал(а) кнопку «Сдать ДЗ», но ${!hwStatus.hasNotebookPhoto ? 'ЕЩЁ НЕ ПРИСЛАЛ(А) 📸 ФОТО ТЕТРАДКИ' : `набрано ${hwStatus.pct}% из 75%`} (текущий прогресс по кнопкам: ${hwStatus.pct}%).\n` +
-          `Бот заблокировал нажатие и потребовал прислать фото рукописного ДЗ в тетради!\n\n` +
-          `✅ Сделано:\n• ${hwStatus.doneText}\n` +
-          `⏳ Осталось:\n• ${hwStatus.leftText}${groupExtra}`
-        ).catch(() => {});
+        if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
+          const groupExtra = hwStatus.groupBreakdownText ? `\n\n${hwStatus.groupBreakdownText}` : '';
+          await sendCleanMessage(ADMIN_CHAT_ID,
+            `🔒 [Контроль обязательного фото ДЗ] ${actor.displayLabel} нажал(а) кнопку «Сдать ДЗ», но ${!hwStatus.hasNotebookPhoto ? 'ЕЩЁ НЕ ПРИСЛАЛ(А) 📸 ФОТО ТЕТРАДКИ' : `набрано ${hwStatus.pct}% из 75%`} (текущий прогресс по кнопкам: ${hwStatus.pct}%).\n` +
+            `Бот заблокировал нажатие и потребовал прислать фото рукописного ДЗ в тетради!\n\n` +
+            `✅ Сделано:\n• ${hwStatus.doneText}\n` +
+            `⏳ Осталось:\n• ${hwStatus.leftText}${groupExtra}`
+          ).catch(() => {});
+        }
         return;
       }
 
@@ -9813,29 +9777,26 @@ ${shwAcademic ? `\nАКАДЕМИЧЕСКАЯ СПРАВКА (${shwAcademic.sour
 
       await bot.sendMessage(chatId, congratsMsg, { parse_mode: 'Markdown' }).catch(() => bot.sendMessage(chatId, congratsMsg));
 
-      const teacherDoneKb = [];
-      if (ls?.id) teacherDoneKb.push([{ text: '✅ Подтвердить проверку ДЗ', callback_data: `lesson_hw_checked:${ls.id}` }]);
-      if (st?.id) teacherDoneKb.push([{ text: `🎤 Ответить ученику (${actorLabel})`, callback_data: `teacher_reply_st:${st.id}` }]);
-
-      const { cleanHw: rawCleanHw, cards: assignedCards } = extractAttachedCards(ls?.homework || '');
-      const cleanAssignedHw = cleanHomeworkTextBot(rawCleanHw);
-      const groupExtra = hwStatus.groupBreakdownText ? `\n\n${hwStatus.groupBreakdownText}` : '';
-
-      // 1. Отправляем Игорю реальное ФОТО тетрадки ученика при нажатии кнопки «Я сделал(а) ДЗ!»
-      if (hwStatus.photoFileId) {
-        await bot.sendPhoto(ADMIN_CHAT_ID, hwStatus.photoFileId, {
-          caption: `🎉 [ДЗ ОФИЦИАЛЬНО СДАНО: ${actor.displayLabel}]\n📸 Реальное фото письменного ДЗ ученика (проверено и зачтено ботом ✅)\n📊 Итоговая готовность: ${hwStatus.pct}% | 🔥 Стрик: ${newStreak}`
-        }).catch(() => {});
+      if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
+        const teacherDoneKb = [];
+        if (st?.id) teacherDoneKb.push([{ text: `🎤 Ответить ученику (${actorLabel})`, callback_data: `teacher_reply_st:${st.id}` }]);
+        const { cleanHw: rawCleanHw } = extractAttachedCards(ls?.homework || '');
+        const cleanAssignedHw = cleanHomeworkTextBot(rawCleanHw);
+        const groupExtra = hwStatus.groupBreakdownText ? `\n\n${hwStatus.groupBreakdownText}` : '';
+        if (hwStatus.photoFileId) {
+          await bot.sendPhoto(ADMIN_CHAT_ID, hwStatus.photoFileId, {
+            caption: `🎉 [ДЗ ОФИЦИАЛЬНО СДАНО: ${actor.displayLabel}]\n📸 Фото письменного ДЗ (проверено ботом ✅)\n📊 Итоговая готовность: ${hwStatus.pct}% | 🔥 Стрик: ${newStreak}`
+          }).catch(() => {});
+        }
+        await sendCleanMessage(ADMIN_CHAT_ID,
+          `🎉 [ДЗ СДАНО ≥75% + ФОТО ТЕТРАДКИ ЗАЧТЕНО] ${actor.displayLabel} нажал(а) «✅ Я сделал(а) ДЗ!» (${hwStatus.pct}%)\n\n` +
+          `📌 Заданное ДЗ:\n${(cleanAssignedHw || ls?.topic || 'Письменное упражнение по теме урока').slice(0, 700)}\n\n` +
+          `✅ Выполнено:\n• ${hwStatus.doneText}\n\n` +
+          `🤖 ОС бота:\n${hwStatus.photoFeedback || 'Письменное задание проверено и зачтено ботом.'}\n\n` +
+          `⏳ Осталось:\n• ${hwStatus.leftText}${groupExtra}`,
+          { reply_markup: teacherDoneKb.length ? { inline_keyboard: teacherDoneKb } : undefined }
+        ).catch(() => {});
       }
-      // 2. Если есть PNG-карточка задания — прикладываем или напоминаем, и отправляем полную ОС бота + текст задания
-      await sendCleanMessage(ADMIN_CHAT_ID,
-        `🎉 [ДЗ СДАНО ≥75% + ФОТО ТЕТРАДКИ ЗАЧТЕНО] ${actor.displayLabel} нажал(а) «✅ Я сделал(а) ДЗ!» (${hwStatus.pct}%)\n\n` +
-        `📌 Какое письменное ДЗ было задано:\n${(cleanAssignedHw || ls?.topic || 'Письменное упражнение по теме урока').slice(0, 700)}\n\n` +
-        `✅ Что выполнено учеником:\n• ${hwStatus.doneText}\n\n` +
-        `🤖 Обратная связь (ОС) бота по фото тетрадки:\n${hwStatus.photoFeedback || 'Письменное задание в тетради проверено и зачтено ботом.'}\n\n` +
-        `⏳ Что осталось:\n• ${hwStatus.leftText}${groupExtra}`,
-        { reply_markup: teacherDoneKb.length ? { inline_keyboard: teacherDoneKb } : undefined }
-      ).catch(() => {});
     } catch (e) {
       bot.answerCallbackQuery(query.id, { text: 'Ошибка: ' + e.message, show_alert: true });
     }
@@ -10218,7 +10179,9 @@ bot.on('poll_answer', async (answer) => {
       (pollInfo.explanation ? `💡 <b>Объяснение:</b> ${pollInfo.explanation}\n` : '') +
       `\n📊 <b>Готовность ДЗ ученика:</b> ${hwStatus.pct}% (${hwStatus.canSubmit ? 'Готов к сдаче ✅' : 'Ещё не достиг 75% 🔒'})${!progressSaved ? '\n⚠️ Ответ не записался и был откачен.' : ''}`;
 
-    await bot.sendMessage(ADMIN_CHAT_ID, alertMsg, { parse_mode: 'HTML' }).catch(() => {});
+    if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
+      await bot.sendMessage(ADMIN_CHAT_ID, alertMsg, { parse_mode: 'HTML' }).catch(() => {});
+    }
   } catch (err) {
     console.error('poll_answer notification error:', err);
   }
@@ -10777,7 +10740,7 @@ bot.on('message', async (msg) => {
     if (parentFound) {
       const pSt = parentFound.student;
       const pDoss = parseStudentDossierBot(pSt);
-      let parentInput = msg.text || '';
+      let parentInput = msg.text || msg.caption || '';
       if (!parentInput && (msg.voice || msg.video_note)) {
         try {
           const fId = msg.voice ? msg.voice.file_id : msg.video_note.file_id;
@@ -10958,12 +10921,14 @@ ${shwAcademic ? `\nАКАДЕМИЧЕСКАЯ СПРАВКА ПО ПРАВИЛУ
       await sendCleanMessage(chatId, fullStudentSchoolMsg, {
         reply_markup: buildStudentKeyboard(st, lastLsSch, chatId)
       });
+      if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
       await sendCleanMessage(ADMIN_CHAT_ID,
         `🎒 [ШКОЛЬНОЕ ДЗ ТЕКСТОМ — бот сразу помог ${actor.displayLabel}, наше ДЗ НЕ зачтено]:\n\n` +
         `🗣 Запрос ученика:\n«${studentText}»\n\n` +
         `🤖 Помощь и объяснение бота:\n${schoolHelpReply}`,
         { reply_markup: { inline_keyboard: [[{ text: '🎤 Дополнить от себя ученику', callback_data: `teacher_reply_st:${st.id}` }]] } }
       ).catch(() => {});
+      }
       return;
     }
     if (isVoiceSubmission) {
@@ -11020,6 +10985,7 @@ ${vcObj.challengeText}
       const vcStudentReply = `🎤 *Голосовой челлендж выполнен, ${actor.name}! (${rewardNote})* 🌟\n\n${vcFeedback}\n\n📊 *Готовность ДЗ: ${updatedProg.pct}%* | 🏆 *Твой опыт: ${totalXp} XP*\n🔥 *Ударный режим: ${newStreak} дн. подряд!*`;
       await sendCleanMessage(chatId, vcStudentReply, { reply_markup: buildStudentKeyboard(st, lastLs, chatId) });
 
+      if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
       await bot.forwardMessage(ADMIN_CHAT_ID, chatId, msg.message_id).catch(() => {});
       await sendCleanMessage(ADMIN_CHAT_ID,
         `🎤 [Голосовой челлендж выполнен — ${actor.displayLabel} (${rewardNote})]:\n` +
@@ -11028,6 +10994,7 @@ ${vcObj.challengeText}
         `🤖 ОС бота ученику:\n${vcFeedback}`,
         { reply_markup: { inline_keyboard: [[{ text: '🎤 Ответить ученику', callback_data: `teacher_reply_st:${st.id}` }]] } }
       ).catch(() => {});
+      }
       return;
       } // конец else (TTL челленджа пройден)
     }
@@ -11073,7 +11040,9 @@ ${rpObj.history.join('\n')}
         await sendCleanMessage(chatId, `🎭 *МИНИ-РОЛЕВКА ЗАВЕРШЕНА! (${rewardNote})* 🏆\n\n${finText}\n\n📊 *Готовность ДЗ: ${updatedProg.pct}%* | ⭐ *Опыт: ${totalXp} XP* | 🔥 *Стрик: ${newStreak} дн.*`, {
           reply_markup: buildStudentKeyboard(st, lastLs, chatId)
         });
+        if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
         await sendCleanMessage(ADMIN_CHAT_ID, `🎭 [Копия: ${actor.displayLabel} завершил(а) Мини-ролевку (${rewardNote})]:\n\n${rpObj.history.join('\n')}\n\n🤖 Итог:\n${finText}`).catch(() => {});
+        }
       } else {
         const nextPrompt = `Ты продолжаешь 3-ходовую мини-ролевку (сейчас ход ${rpObj.turn} из 3) с учеником ${actor.name} (${st.grade || ''}) по теме "${rpObj.topic}".
 История диалога:
@@ -11092,11 +11061,13 @@ ${rpObj.history.join('\n')}
         await sendCleanMessage(chatId, `🎭 *МИНИ-РОЛЕВКА (Ход ${rpObj.turn} из 3)*\n\n${cleanReply}\n\n💬 _Твой ответ (текстом или голосом):_`);
         if (enPhrase) await sendTtsAudio(chatId, enPhrase, 'Roleplay', '🔊 Послушай ответ персонажа');
       }
+      if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
       if (msg.voice || msg.video_note) {
         await bot.forwardMessage(ADMIN_CHAT_ID, chatId, msg.message_id).catch(() => {});
         if (!isFinalTurn && studentText) {
           await sendCleanMessage(ADMIN_CHAT_ID, `🎤 [Расшифровка голосового от ${actor.displayLabel} — Мини-ролевка]:\n«${studentText}»`).catch(() => {});
         }
+      }
       }
       return;
       } // конец else (ролевка активна)
@@ -11139,10 +11110,12 @@ ${rpObj.history.join('\n')}
         parse_mode: 'Markdown',
         reply_markup: buildStudentKeyboard(st, lastLs, chatId)
       }).catch(() => bot.sendMessage(chatId, feedback));
+      if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
       await bot.sendMessage(ADMIN_CHAT_ID, `📨 *Копия: ${actor.displayLabel} решил(а) мини-квиз в боте*\n📊 *Готовность ДЗ:* ${updatedProg.pct}%\n${updatedProg.groupBreakdownText ? `👥 *В группе:*\n${updatedProg.groupBreakdownText}\n` : ''}✅ *Сделано:* ${updatedProg.doneList.join(', ')}\n⏳ *Осталось:* ${updatedProg.todoList.join(', ') || 'Ничего'}\n\n💬 *Ответы ученика:*\n«${studentText}»\n\n🤖 *Что бот ответил и как объяснил ошибки:*\n${feedback}`, {
         parse_mode: 'Markdown',
         reply_markup: { inline_keyboard: [[{ text: '🎤 Ответить ученику', callback_data: `teacher_reply_st:${st.id}` }]] }
       }).catch(() => {});
+      }
       return;
       } // конец else (TTL квиза пройден)
     }
@@ -11169,7 +11142,9 @@ ${rpObj.history.join('\n')}
     if (isAskingAboutInnovationsOrShield && !isVoiceSubmission) {
       const infoMsg = buildStudentInnovationsAndShieldMessage(st, actor);
       await sendCleanMessage(chatId, infoMsg, { reply_markup: buildStudentKeyboard(st, lastLs, chatId) });
+      if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
       await bot.sendMessage(ADMIN_CHAT_ID, `🛡️ *${actor.displayLabel}* спросил(а) в чате про нововведения/Щит («${studentText}») — бот подробно рассказал все правила!`, { parse_mode: 'Markdown' }).catch(() => {});
+      }
       return;
     }
 
@@ -11189,7 +11164,9 @@ ${rpObj.history.join('\n')}
       await sendCleanMessage(chatId, `📖 Правило: ${lastLs?.topic || 'English'}\n\n${ruleExplanation}${persistenceNote}`, {
         reply_markup: buildStudentKeyboard(st, lastLs, chatId)
       });
+      if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
       await sendCleanMessage(ADMIN_CHAT_ID, `📖 [Копия для преподавателя${academicRef ? ` • 🌐 ${academicRef.sourceName}` : ''}]: ${actor.displayLabel} попросил(а) объяснить правило («${studentText}»):\n\n${ruleExplanation}`).catch(() => {});
+      }
       return;
     }
 
@@ -11206,7 +11183,9 @@ ${rpObj.history.join('\n')}
 
       const kb = buildStudentKeyboard(st, lastLs, chatId);
       await bot.sendMessage(chatId, replyHw, { parse_mode: 'Markdown', reply_markup: kb }).catch(() => bot.sendMessage(chatId, replyHw));
+      if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
       await bot.sendMessage(ADMIN_CHAT_ID, `📨 *Копия: ${actor.displayLabel} спросил(а) про ДЗ:* «${studentText}»\n📊 *Готовность ДЗ:* ${progNow.pct}%\n${progNow.groupBreakdownText ? `👥 *В группе:*\n${progNow.groupBreakdownText}\n` : ''}\n🤖 *Отправлено ученику:*\n${replyHw}`, { parse_mode: 'Markdown' }).catch(() => {});
+      }
       return;
     }
 
@@ -11319,6 +11298,7 @@ ${studentMemoryPrompt || extractAllLessonMaterials(lastLs, st).slice(0, 3500)}
 
       const teacherCopy = `${intentBadge}: *${actor.displayLabel}*\n📊 *Готовность ДЗ:* ${currentProg.pct}% (Доступ к сдаче: ${currentProg.isReadyToSubmit ? 'ОТКРЫТ ✅' : 'ЗАКРЫТ 🔒'})\n${currentProg.groupBreakdownText ? `👥 *В группе:*\n${currentProg.groupBreakdownText}\n` : ''}✅ *Что сделано по ДЗ:* ${currentProg.doneList.join(', ') || 'Пока не приступал(а)'}\n⏳ *Что осталось:* ${currentProg.todoList.join(', ') || 'Ничего'}\n\n🗣 *Что написал ученик:*\n«${studentText}»\n\n💡 *Как бот объяснил / какие рекомендации дал:*\n${aiAnalysis?.explanation_given || 'Ответил по смыслу сообщения'}\n\n📨 *Полная копия ответа ученику:*\n${replyToStudent}`;
 
+      if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
       await bot.sendMessage(ADMIN_CHAT_ID, teacherCopy, {
         parse_mode: 'Markdown',
         reply_markup: {
@@ -11328,6 +11308,7 @@ ${studentMemoryPrompt || extractAllLessonMaterials(lastLs, st).slice(0, 3500)}
 
       if (msg.voice || msg.video_note) {
         await bot.forwardMessage(ADMIN_CHAT_ID, chatId, msg.message_id).catch(() => {});
+      }
       }
       return;
     }
@@ -11376,12 +11357,14 @@ ${studentMemoryPrompt || extractAllLessonMaterials(lastLs, st).slice(0, 3500)}
 
       const warmupSuffix = warmupNote && warmupSaved ? `\n\n🎯 *Добавлено в 5-минутку следующего урока:*\n${warmupNote}` : '';
       const teacherHwReport = `💬 *Ученик ${actor.displayLabel} прислал ответы ТЕКСТОМ/ГОЛОСОМ (без фото тетрадки)*\n📊 *Готовность ДЗ:* ${updatedProg.pct}% (Доступ к кнопке сдачи: ${updatedProg.canSubmit ? 'ОТКРЫТ ✅' : 'ЗАКРЫТ 🔒 — ждём 📸 фото тетрадки'})\n${updatedProg.groupBreakdownText ? `👥 *В группе:*\n${updatedProg.groupBreakdownText}\n` : ''}\n💬 *Ответ ученика:*\n«${studentText}»\n\n⚠️ *Ошибки ученика:*\n${aiAnalysis.errors_made || 'Без существенных ошибок'}\n\n💡 *Как объяснил ученику и напомнил про фото тетрадки:*\n${aiAnalysis.explanation_given || 'Похвалил, разобрал задание и попросил прислать фото рукописной тетради'}\n\n📨 *Полная копия ответа ученику:*\n${studentFullMsg}${warmupSuffix}${persistenceWarning}`;
+      if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
       await bot.sendMessage(ADMIN_CHAT_ID, teacherHwReport, {
         parse_mode: 'Markdown',
         reply_markup: {
           inline_keyboard: [[{ text: '🎤 Ответить ученику (голосом/текстом)', callback_data: `teacher_reply_st:${st.id}` }]]
         }
       }).catch(() => bot.sendMessage(ADMIN_CHAT_ID, teacherHwReport));
+      }
 
     } else if (aiAnalysis && !aiAnalysis.is_fully_done) {
       const studentPartialMsg = `📬 *Ответ в чате проверен, ${actor.name}!*\n📊 *Текущая готовность ДЗ: ${updatedProg.pct}%*\n\n${aiAnalysis.student_reply || ''}${photoReminderNote}`;
@@ -11394,10 +11377,12 @@ ${studentMemoryPrompt || extractAllLessonMaterials(lastLs, st).slice(0, 3500)}
       const teacherPartialReport = `⚠️ *Ученик ${actor.displayLabel} прислал частичный ответ ТЕКСТОМ (без фото тетрадки)* (Готовность ДЗ: ${updatedProg.pct}%)\n${updatedProg.groupBreakdownText ? `👥 *В группе:*\n${updatedProg.groupBreakdownText}\n` : ''}\n💬 *Ответ ученика:*\n«${studentText}»\n\n⚠️ *Какие ошибки допустил:*\n${aiAnalysis.errors_made || 'Есть неточности'}\n\n💡 *Как объяснил ошибки:*\n${aiAnalysis.explanation_given || 'Отправлена подсказка + требование прислать фото тетрадки'}\n\n📨 *Полная копия ответа ученику:*\n${studentPartialMsg}${warmupSuffix}${persistenceWarning}`;
       const partialKb = [];
       partialKb.push([{ text: '🎤 Ответить ученику (голосом/текстом)', callback_data: `teacher_reply_st:${st.id}` }]);
+      if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
       await bot.sendMessage(ADMIN_CHAT_ID, teacherPartialReport, {
         parse_mode: 'Markdown',
         reply_markup: { inline_keyboard: partialKb }
       }).catch(() => bot.sendMessage(ADMIN_CHAT_ID, teacherPartialReport));
+      }
 
     } else {
       const fallbackStudentMsg = `✅ Твой текстовый ответ проверен, *${actor.name}*! 🌟\n📊 *Текущая готовность ДЗ: ${updatedProg.pct}%*${photoReminderNote}`;
@@ -11407,13 +11392,17 @@ ${studentMemoryPrompt || extractAllLessonMaterials(lastLs, st).slice(0, 3500)}
       }).catch(() => {});
       const fbKb = [];
       fbKb.push([{ text: '🎤 Ответить ученику (голосом/текстом)', callback_data: `teacher_reply_st:${st.id}` }]);
+      if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
       await bot.sendMessage(ADMIN_CHAT_ID, `📬 *Текстовый ответ от ученика ${st.name} (ждём 📸 фото тетрадки):*\n📊 *Готовность ДЗ:* ${updatedProg.pct}%\n\n💬 *Текст ученика:*\n«${studentText}»\n\n📨 *Копия ответа ученику:*\n${fallbackStudentMsg}`, {
         parse_mode: 'Markdown',
         reply_markup: { inline_keyboard: fbKb }
       }).catch(() => {});
+      }
     }
+    if (MIRROR_ROUTINE_TUTORING_ACTIONS) {
     if (msg.voice || msg.video_note) {
       await bot.forwardMessage(ADMIN_CHAT_ID, chatId, msg.message_id).catch(() => {});
+    }
     }
     return;
   }
