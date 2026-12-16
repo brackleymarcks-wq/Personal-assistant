@@ -8,6 +8,8 @@ const { createClient } = require('@supabase/supabase-js');
 const fs = require('fs');
 const path = require('path');
 const dns = require('dns');
+const zlib = require('zlib');
+const JSZip = require('jszip');
 const cheerio = require('cheerio');
 const { buildStudentMemory, memoryForPrompt, offlineStudentReply, resolveStudentIntent, hydrateQueue, isDue, nextAttempt, serializeQueue, shouldNotify } = require('./lib/tutoring-memory');
 
@@ -113,7 +115,8 @@ const FALLBACK_MODELS = [
 ];
 const VISION_FALLBACK_MODELS = [
   'nvidia/nemotron-3.5-super-vl:free',
-  'meta/muse-ember-1.1:free',
+  'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
+  'google/gemma-4-26b-a4b-it:free',
   'google/gemma-4-31b-it:free',
   'openrouter/free'
 ];
@@ -6341,27 +6344,44 @@ function buildCompactSystemPromptForGroq(fullSystemInstruction = '', maxChars = 
   return sys.slice(0, maxChars);
 }
 
-async function callGroqCompactFallback(systemInstruction, messages, disableTools = false, customTools = null) {
+async function callGroqCompactFallback(systemInstruction, messages, disableTools = false, customTools = null, isVision = false) {
   const gKey = getActiveGroqKey();
   if (!gKey) throw new Error('Резервный ключ Groq не настроен.');
 
-  const compactSystem = buildCompactSystemPromptForGroq(systemInstruction, 6000);
-  const compactMessages = (messages || []).slice(-4).map(m => {
+  const compactSystem = buildCompactSystemPromptForGroq(systemInstruction, isVision ? 3200 : 6000);
+  const compactMessages = (messages || []).slice(isVision ? -2 : -4).map((m, idx, arr) => {
     if (typeof m.content === 'string') {
-      return { ...m, content: m.content.slice(0, 2200) };
+      return { ...m, content: m.content.slice(0, isVision ? 4500 : 2200) };
     }
     if (Array.isArray(m.content)) {
-      const textOnly = m.content.filter(p => p.type === 'text').map(p => p.text).join('\n').slice(0, 2200);
+      const textOnly = m.content.filter(p => p.type === 'text').map(p => p.text).join('\n').slice(0, isVision ? 4500 : 2200);
+      if (isVision && idx === arr.length - 1) {
+        const firstImagePart = m.content.find(p => p.type === 'image_url' && p.image_url?.url);
+        if (firstImagePart) {
+          return {
+            role: m.role,
+            content: [
+              { type: 'text', text: textOnly || 'Проанализируй изображение и ответь на русском языке.' },
+              firstImagePart
+            ]
+          };
+        }
+      }
       return { role: m.role, content: textOnly || 'Запрос' };
     }
     return m;
   });
 
-  const groqTools = (!disableTools && Array.isArray(customTools) && customTools.length > 0)
+  const groqTools = (!isVision && !disableTools && Array.isArray(customTools) && customTools.length > 0)
     ? customTools.slice(0, 8)
     : undefined;
 
-  const sendToGroq = async (useTools) => {
+  const sendToGroq = async (useTools, forceTextOnly = false) => {
+    const payloadMessages = forceTextOnly
+      ? compactMessages.map(m => Array.isArray(m.content)
+          ? { role: m.role, content: m.content.filter(p => p.type === 'text').map(p => p.text).join('\n') || 'Запрос' }
+          : m)
+      : compactMessages;
     return fetch('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST',
       headers: {
@@ -6372,13 +6392,13 @@ async function callGroqCompactFallback(systemInstruction, messages, disableTools
         model: GROQ_MODEL,
         messages: [
           { role: 'system', content: useTools ? compactSystem : `${compactSystem}\nОТВЕЧАЙ ТОЛЬКО ЧИСТЫМ ТЕКСТОМ НА РУССКОМ БЕЗ ВЫЗОВА ФУНКЦИЙ.` },
-          ...compactMessages
+          ...payloadMessages
         ],
         ...(useTools && groqTools ? { tools: groqTools, tool_choice: 'auto' } : {}),
         temperature: 0.15,
-        max_tokens: useTools ? 1100 : 950
+        max_tokens: isVision ? 1800 : (useTools ? 1100 : 950)
       }),
-      signal: AbortSignal.timeout(25000)
+      signal: AbortSignal.timeout(isVision ? 35000 : 25000)
     });
   };
 
@@ -6390,7 +6410,7 @@ async function callGroqCompactFallback(systemInstruction, messages, disableTools
   }
   if (!gRes.ok) {
     const finalErr = await gRes.text().catch(() => '');
-    console.error(`[Groq Fallback Failed] HTTP ${gRes.status}:`, finalErr.slice(0, 250));
+    console.error(`[Groq Fallback${isVision ? ' Vision' : ''} Failed] HTTP ${gRes.status}:`, finalErr.slice(0, 250));
     throw new Error('⚠️ ИИ-сервис временно перегружен. Попробуй повторить запрос через 30 секунд!');
   }
   const gJson = await gRes.json();
@@ -6602,9 +6622,9 @@ async function callAPI(systemInstruction, messages, retryCount = 0, isVision = f
   const activeKey = getActiveAIKey();
   // Если все ключи OpenRouter недоступны (например, устаревший ключ), сразу переключаемся на компактный Groq без ошибок 401!
   if (!activeKey) {
-    if (!isVision && getActiveGroqKey()) {
-      console.warn('[AI Router] Нет активного ключа OpenRouter — отвечаю через компактный резерв Groq.');
-      return callGroqCompactFallback(systemInstruction, messages, disableTools, customTools);
+    if (getActiveGroqKey()) {
+      console.warn(`[AI Router] Нет активного ключа OpenRouter — отвечаю через компактный резерв Groq${isVision ? ' Vision' : ''}.`);
+      return callGroqCompactFallback(systemInstruction, messages, disableTools, customTools, isVision);
     }
     throw new Error('⚠️ Ключ ИИ-провайдера временно недоступен.');
   }
@@ -6612,7 +6632,7 @@ async function callAPI(systemInstruction, messages, retryCount = 0, isVision = f
   const activeChain = isVision ? VISION_FALLBACK_MODELS : FALLBACK_MODELS;
   let modelToUse = forceModel || AI_MODEL;
   if (isVision && !forceModel) {
-    if (AI_API_URL.includes('groq')) modelToUse = 'llama-3.2-11b-vision-preview';
+    if (AI_API_URL.includes('groq')) modelToUse = GROQ_MODEL;
     else if (AI_API_URL.includes('openai')) modelToUse = 'gpt-4o-mini';
     else if (AI_API_URL.includes('openrouter')) modelToUse = VISION_FALLBACK_MODELS[0];
   }
@@ -6644,8 +6664,8 @@ async function callAPI(systemInstruction, messages, retryCount = 0, isVision = f
     if (isOpenRouter && retryCount < activeChain.length - 1) {
       return callAPI(systemInstruction, messages, retryCount + 1, isVision, activeChain[retryCount + 1], disableTools, customTools);
     }
-    if (!isVision && getActiveGroqKey()) {
-      return callGroqCompactFallback(systemInstruction, messages, disableTools, customTools);
+    if (getActiveGroqKey()) {
+      return callGroqCompactFallback(systemInstruction, messages, disableTools, customTools, isVision);
     }
     throw new Error('⚠️ Временная задержка соединения с ИИ-сервисом. Попробуй ещё раз!');
   }
@@ -6667,15 +6687,15 @@ async function callAPI(systemInstruction, messages, retryCount = 0, isVision = f
       if (nextValidKey && retryCount < 3) {
         return callAPI(systemInstruction, messages, retryCount + 1, isVision, forceModel, disableTools, customTools);
       }
-      if (!isVision && getActiveGroqKey()) {
-        console.warn('[AI Router] OpenRouter вернул 401/403 — переключаюсь на компактный резерв Groq!');
-        return callGroqCompactFallback(systemInstruction, messages, disableTools, customTools);
+      if (getActiveGroqKey()) {
+        console.warn(`[AI Router] OpenRouter вернул 401/403 — переключаюсь на компактный резерв Groq${isVision ? ' Vision' : ''}!`);
+        return callGroqCompactFallback(systemInstruction, messages, disableTools, customTools, isVision);
       }
       throw new Error('⚠️ Ключ основного ИИ-провайдера требует обновления.');
     }
     
-    // 2. При 429/404/5xx/400 на OpenRouter — переключаемся по цепочке резервных моделей
-    if ((res.status >= 500 || res.status === 429 || res.status === 404 || res.status === 400) && isOpenRouter && retryCount < activeChain.length - 1) {
+    // 2. При 429/404/422/5xx/400 на OpenRouter — переключаемся по цепочке резервных моделей
+    if ((res.status >= 500 || res.status === 429 || res.status === 404 || res.status === 400 || res.status === 422) && isOpenRouter && retryCount < activeChain.length - 1) {
       const nextFallback = activeChain[retryCount + 1] || 'openrouter/free';
       console.warn(`Switching to ${isVision ? 'vision ' : ''}fallback model: ${nextFallback} after status ${res.status} (${errMsg.slice(0, 80)})`);
       return callAPI(systemInstruction, messages, retryCount + 1, isVision, nextFallback, disableTools, customTools);
@@ -6691,10 +6711,10 @@ async function callAPI(systemInstruction, messages, retryCount = 0, isVision = f
       }
     }
 
-    // 4. Если вся цепочка OpenRouter перегружена — для текстовых запросов мгновенно спасает компактный Groq (<8000 TPM)!
-    if (!isVision && getActiveGroqKey()) {
-      console.warn(`[AI Router] Вся цепочка OpenRouter недоступна (${res.status}) — отвечаю через компактный резерв Groq!`);
-      return callGroqCompactFallback(systemInstruction, messages, disableTools, customTools);
+    // 4. Если вся цепочка OpenRouter перегружена — для текста И для фото мгновенно спасает мультимодальный Groq (qwen/qwen3.8-27b)!
+    if (getActiveGroqKey()) {
+      console.warn(`[AI Router] Вся цепочка OpenRouter недоступна (${res.status}) — отвечаю через резерв Groq${isVision ? ' Vision' : ''}!`);
+      return callGroqCompactFallback(systemInstruction, messages, disableTools, customTools, isVision);
     }
 
     throw new Error('🛑 Лимит запросов ИИ. Модели временно перегружены, подожди 20–30 секунд и повтори!');
@@ -6713,8 +6733,8 @@ async function callAPI(systemInstruction, messages, retryCount = 0, isVision = f
       console.warn(`Empty 200 OK from ${modelToUse} (reasoning exhausted). Switching to ${nextFallback}...`);
       return callAPI(systemInstruction, messages, retryCount + 1, isVision, nextFallback, disableTools, customTools);
     }
-    if (!isVision && getActiveGroqKey()) {
-      return callGroqCompactFallback(systemInstruction, messages, disableTools, customTools);
+    if (getActiveGroqKey()) {
+      return callGroqCompactFallback(systemInstruction, messages, disableTools, customTools, isVision);
     }
   }
   return jsonData;
@@ -6915,7 +6935,444 @@ bot.onText(/\/start(?:\s+(.+))?/, async (msg, match) => {
 
 // Обработка фотографий (сканер чеков)
 
-// Student document handler (PDFs, uncompressed photos)
+function pickOptimalTelegramPhoto(photos = []) {
+  if (!Array.isArray(photos) || photos.length === 0) return null;
+  for (let i = photos.length - 1; i >= 0; i--) {
+    const p = photos[i];
+    if (!p?.file_size || p.file_size <= 1800000) return p;
+  }
+  return photos[photos.length > 1 ? photos.length - 2 : 0];
+}
+
+function decodeXmlEntitiesBot(str = '') {
+  return String(str || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code) || 32));
+}
+
+function extractReadableTextFromPdfBufferBot(buffer) {
+  if (!buffer || !Buffer.isBuffer(buffer)) return '';
+  const rawLatin = buffer.toString('latin1');
+  const chunks = [];
+
+  const collectPdfOperators = (contentStr) => {
+    const litMatches = contentStr.matchAll(/\((?:\\.|[^\\()])+\)\s*(?:Tj|'|")|\[((?:\\.|[^\]])+)\]\s*TJ/g);
+    for (const m of litMatches) {
+      const inner = m[1] || m[0];
+      const parts = inner.match(/\((?:\\.|[^\\()])+\)/g) || [];
+      const line = parts.map(p => p.slice(1, -1)
+        .replace(/\\n/g, '\n')
+        .replace(/\\r/g, ' ')
+        .replace(/\\t/g, ' ')
+        .replace(/\\\(/g, '(')
+        .replace(/\\\)/g, ')')
+        .replace(/\\\\/g, '\\')
+      ).join('');
+      if (line.trim()) chunks.push(line);
+    }
+    const hexMatches = contentStr.matchAll(/<([0-9A-Fa-f]{4,})>/g);
+    for (const hm of hexMatches) {
+      const hex = hm[1];
+      if (hex.toUpperCase().startsWith('FEFF') && hex.length % 4 === 0) {
+        let decoded = '';
+        for (let i = 4; i < hex.length; i += 4) {
+          const cp = parseInt(hex.slice(i, i + 4), 16);
+          if (cp >= 32) decoded += String.fromCharCode(cp);
+        }
+        if (decoded.trim()) chunks.push(decoded);
+      }
+    }
+  };
+
+  const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  let sm;
+  while ((sm = streamRegex.exec(rawLatin)) !== null) {
+    const bodyBuf = Buffer.from(sm[1], 'latin1');
+    let inflated = null;
+    try { inflated = zlib.inflateSync(bodyBuf).toString('latin1'); } catch (_) {
+      try { inflated = zlib.inflateRawSync(bodyBuf).toString('latin1'); } catch (__) {}
+    }
+    collectPdfOperators(inflated || sm[1]);
+  }
+
+  const joined = chunks.join(' ').replace(/\s+/g, ' ').trim();
+  const meaningfulChars = (joined.match(/[A-Za-zА-Яа-яЁё0-9]/g) || []).length;
+  return meaningfulChars >= 12 ? joined.slice(0, 9000) : '';
+}
+
+async function extractTextFromStudentDocumentBuffer(buffer, mimeType = '', fileName = '') {
+  if (!buffer || !Buffer.isBuffer(buffer)) return '';
+  const mime = String(mimeType || '').toLowerCase();
+  const name = String(fileName || '').toLowerCase();
+
+  if (mime.startsWith('text/') || /\.(txt|md|csv|html?)$/.test(name)) {
+    return buffer.toString('utf8').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 9000);
+  }
+  if (mime.includes('wordprocessingml') || /\.docx$/.test(name)) {
+    const zip = await JSZip.loadAsync(buffer);
+    const docXmlFile = zip.file('word/document.xml');
+    if (!docXmlFile) return '';
+    const xml = await docXmlFile.async('string');
+    const withBreaks = xml
+      .replace(/<\/w:p>/gi, '\n')
+      .replace(/<w:tab\s*\/>/gi, ' ')
+      .replace(/<w:br[^>]*\/>/gi, '\n')
+      .replace(/<[^>]+>/g, '');
+    return decodeXmlEntitiesBot(withBreaks).replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, 9000);
+  }
+  if (mime.includes('presentationml') || /\.pptx$/.test(name)) {
+    const zip = await JSZip.loadAsync(buffer);
+    const slideFiles = Object.keys(zip.files).filter(k => /^ppt\/slides\/slide\d+\.xml$/i.test(k)).sort();
+    const slideTexts = [];
+    for (const sf of slideFiles) {
+      const xml = await zip.file(sf).async('string');
+      const line = decodeXmlEntitiesBot(xml.replace(/<\/a:p>/gi, '\n').replace(/<[^>]+>/g, ' ')).replace(/[ \t]+/g, ' ').trim();
+      if (line) slideTexts.push(line);
+    }
+    return slideTexts.join('\n\n').slice(0, 9000);
+  }
+  if (mime === 'application/pdf' || /\.pdf$/.test(name)) {
+    return extractReadableTextFromPdfBufferBot(buffer);
+  }
+  return '';
+}
+
+function isExplicitSchoolCaptionOrSessionBot(chatId, caption = '') {
+  const schoolHwReq = activeSchoolHwRequests.get(String(chatId));
+  const schoolHwReqFresh = !!(schoolHwReq && (Date.now() - (schoolHwReq.timestamp || 0) < 30 * 60 * 1000));
+  if (schoolHwReq && !schoolHwReqFresh) activeSchoolHwRequests.delete(String(chatId));
+  const cap = String(caption || '').trim();
+  const explicitTutorRegex = /наш\w*\s+(?:дз|домаш|урок|карточ)|по\s+карточке|репетитор/i;
+  if (cap && explicitTutorRegex.test(cap)) return false;
+  // ВАЖНО: слова «проверь» или «помоги» сами по себе НЕ означают школьное ДЗ (ребёнок часто пишет «проверь дз» к нашей тетрадке)!
+  const explicitSchoolRegex = /школ|school|в\s+школе|школьн|учебник|student'?s?\s*book|workbook|рабоч\w+\s+тетрад/i;
+  return schoolHwReqFresh || (!!cap && explicitSchoolRegex.test(cap));
+}
+
+async function sendStudentMediaCopyToAdminBot(mediaKind, fileId, options = {}) {
+  if (!fileId) return;
+  if (mediaKind === 'document') {
+    await bot.sendDocument(ADMIN_CHAT_ID, fileId, options).catch(() => {
+      const plainOpts = { ...options };
+      delete plainOpts.parse_mode;
+      return bot.sendDocument(ADMIN_CHAT_ID, fileId, plainOpts).catch(() => {});
+    });
+  } else {
+    await bot.sendPhoto(ADMIN_CHAT_ID, fileId, options).catch(() => {
+      const plainOpts = { ...options };
+      delete plainOpts.parse_mode;
+      return bot.sendPhoto(ADMIN_CHAT_ID, fileId, plainOpts).catch(() => {});
+    });
+  }
+}
+
+async function processAutonomousStudentHomeworkSubmission(msg, st, actor, submission = {}) {
+  const chatId = msg.chat.id;
+  const mediaKind = submission.mediaKind || 'photo';
+  const fileId = submission.fileId;
+  const caption = String(submission.caption || msg.caption || '').trim();
+  const labelWord = mediaKind === 'document' ? `Файл «${submission.fileName || 'документ'}»` : 'Фото тетрадки';
+
+  bot.sendChatAction(chatId, 'typing').catch(() => {});
+
+  const explicitSchool = isExplicitSchoolCaptionOrSessionBot(chatId, caption);
+  if (explicitSchool) activeSchoolHwRequests.delete(String(chatId));
+
+  const lastLs = await getLatestLessonWithMaterials(st.id);
+  const rawLessonHomework = lastLs?.homework || '';
+  const cleanHw = cleanHomeworkTextBot(rawLessonHomework);
+  const hasTutorHomework = !!lastLs && (cleanHw.length >= 5 || rawLessonHomework.includes('[КАРТОЧКИ_ДЗ]') || rawLessonHomework.includes('[ТЕКСТ_КАРТОЧЕК]'));
+  const rawProg = getPracticeProgress(st.id, lastLs?.id, actor.tagKey);
+
+  let cardTasks = '';
+  const cardTextMatch = rawLessonHomework.match(/\[ТЕКСТ_КАРТОЧЕК\]:([\s\S]*?)\[\/ТЕКСТ_КАРТОЧЕК\]/);
+  if (cardTextMatch) cardTasks = cardTextMatch[1].trim();
+
+  const isBadAiReply = (txt) => !txt || !String(txt).trim() || /Не удалось получить ответ|ИИ-сервис сейчас временно перегружен|Лимит запросов ИИ|Ключ ИИ-провайдера/i.test(txt);
+
+  // Явный запрос помощи со школьным ДЗ (кнопка «🎒 Школьное ДЗ» или явная подпись «школьное/учебник/workbook»)
+  if (explicitSchool) {
+    const schoolPrompt = `Ты — добрый, внимательный и сильный преподаватель английского языка для ученика ${actor.name} (${st.grade || 'школьник'}).
+Ученик прислал своё ШКОЛЬНОЕ задание по английскому (сочинение, тетрадь, страницу учебника или файл).
+Комментарий ученика: "${caption || 'Проверь, пожалуйста, моё школьное ДЗ и помоги разобрать'}".
+${submission.kind === 'text_doc' ? `\nСОДЕРЖИМОЕ ДОКУМЕНТА УЧЕНИКА:\n"""\n${submission.extractedText}\n"""\n` : ''}
+ТВОЯ ЗАДАЧА:
+1. 🔍 Внимательно прочитай и расшифруй каждое предложение или пункт задания.
+2. ✅ Похвали за старание и удачные/верные места.
+3. 💡 Подробно, по-доброму и понятным языком (на уровне "${st.grade || 'школы'}") разбери каждую ошибку или правило упражнения и объясни, ПОЧЕМУ так правильно.
+4. ✏️ Напиши чистый исправленный вариант ответов (или пошаговое решение упражнения), чтобы ребёнок легко понял тему и переписал без ошибок.
+Пиши тепло (на "ты"), с эмодзи, без звёздочек ** и ###!`;
+
+    let schoolFeedback = '';
+    try {
+      if (submission.kind === 'image') {
+        schoolFeedback = await askAI(schoolPrompt, '', [submission.base64ImageUrl], true, true, null, true);
+        if (isBadAiReply(schoolFeedback)) {
+          await new Promise(r => setTimeout(r, 1800));
+          schoolFeedback = await askAI(schoolPrompt, '', [submission.base64ImageUrl], true, true, null, true);
+        }
+      } else {
+        schoolFeedback = await askAI(schoolPrompt, '', null, true, true, null, true);
+      }
+    } catch (se) {
+      console.error('Autonomous explicit school HW check error:', se.message);
+    }
+    if (isBadAiReply(schoolFeedback)) {
+      schoolFeedback = `Попробуй сфотографировать страницу чуть крупнее при хорошем свете (или прислать 2–3 предложения текстом), и я за пару секунд разберу каждый пункт по шагам! 💪`;
+    }
+
+    const studentSchoolMsg =
+      `🎒 *Проверка твоего школьного ДЗ, ${actor.name}!* ✨\n\n` +
+      `${schoolFeedback}\n\n` +
+      `📌 _Это твоё школьное задание — я разобрал его отдельно (оно не засчитывается вместо нашего репетиторского ДЗ по уроку «${lastLs?.topic || 'Английский'}»). Если что-то непонятно — спрашивай!_ 😊`;
+    await sendCleanMessage(chatId, studentSchoolMsg, { reply_markup: buildStudentKeyboard(st, lastLs, chatId) });
+    await sendStudentMediaCopyToAdminBot(mediaKind, fileId, {
+      caption: `🎒 [ШКОЛЬНОЕ ДЗ — проверено ботом автоматически, наше ДЗ НЕ зачтено]\n👤 Ученик: ${actor.displayLabel}${caption ? `\n💬 Подпись: «${caption}»` : ''}`
+    });
+    await sendCleanMessage(ADMIN_CHAT_ID,
+      `🎒 [Авторазбор ШКОЛЬНОГО ДЗ для ${actor.displayLabel}]:\n\n${schoolFeedback}`,
+      { reply_markup: { inline_keyboard: [[{ text: '🎤 Ответить ученику (по желанию)', callback_data: `teacher_reply_st:${st.id}` }]] } }
+    ).catch(() => {});
+    return;
+  }
+
+  // Автономная 3-классовая проверка ([NOT_NOTEBOOK] vs [SCHOOL_HW] vs [TUTOR_HW])
+  let ocrAnalysis = '';
+  let visionFailed = false;
+  try {
+    const { cards: lessonCards } = extractAttachedCards(rawLessonHomework);
+    const buildAutonomousCheckPrompt = (hasAttachedCards, numCards) => `Ты — добрый, чуткий, внимательный и профессиональный детский преподаватель английского языка для ученика ${actor.name} (${st.grade || 'школьник'}).
+Ученик прислал ${submission.kind === 'text_doc' ? `документ «${submission.fileName || 'файл'}»` : 'изображение'} в чат.
+${caption ? `Комментарий ученика: "${caption}".\n` : ''}
+ДАННЫЕ НАШЕГО ТЕКУЩЕГО РЕПЕТИТОРСКОГО УРОКА (ДЛЯ СРАВНЕНИЯ):
+- Тема нашего урока: "${lastLs?.topic || 'Практика английского языка'}".
+- Заданное нами письменное ДЗ: "${cleanHw || 'Выполнить письменное упражнение с карточки в тетради'}".
+${cardTasks ? `- Эталонные задания/предложения с нашей карточки:\n${cardTasks}\n` : ''}
+${hasAttachedCards ? `К сообщению прикреплены изображения:\n- Изображение 1: Работа, которую прислал ученик.\n- Изображение 2${numCards > 1 ? ' и 3' : ''}: Наша исходная PNG-карточка с заданием к уроку.\n` : ''}
+${submission.kind === 'text_doc' ? `ТЕКСТ ПРИСЛАННОГО УЧЕНИКОМ ДОКУМЕНТА:\n"""\n${submission.extractedText}\n"""\n` : ''}
+
+ШАГ 1 — СТРОГО ОПРЕДЕЛИ КАТЕГОРИЮ ПРИСЛАННОЙ РАБОТЫ (ОДИН ИЗ 3 ВАРИАНТОВ):
+1) НЕ ЗАДАНИЕ ПО АНГЛИЙСКОМУ ([NOT_NOTEBOOK]): если на фото/в файле НЕТ тетради, учебника или упражнений по английскому (например, скриншот переписки, мем, селфи, кот, случайная картинка или пустой лист) — начни ответ СТРОГО с тега [NOT_NOTEBOOK] и по-доброму попроси прислать фото выполненного письменного упражнения.
+2) ШКОЛЬНОЕ / СТОРОННЕЕ ЗАДАНИЕ ПО АНГЛИЙСКОМУ ([SCHOOL_HW]): если это страница печатного школьного учебника/рабочей тетради (Student's Book / Workbook / Ex. / p.), школьная контрольная, сочинение ИЛИ рукописное упражнение по английскому, которое ЯВНО НЕ СОВПАДАЕТ с темой нашего урока ("${lastLs?.topic || 'Практика'}") и не является ответом на наши пункты ДЗ выше — начни ответ СТРОГО с тега [SCHOOL_HW], И СРАЗУ ПОЛНОСТЬЮ ПРОВЕРЬ И ПОМОГИ УЧЕНИКУ С ЭТИМ ШКОЛЬНЫМ ЗАДАНИЕМ:
+   - 🔍 Расшифруй, что написал ученик (или условие школьного упражнения).
+   - ✅ Похвали за старание и правильные ответы.
+   - 💡 Подробно, по-доброму разбери каждую ошибку (грамматика, правописание, артикли, времена) и просто объясни правило на уровне "${st.grade || 'школы'}".
+   - ✏️ Дай правильный вариант / пошаговую помощь по каждому пункту упражнения.
+3) НАШЕ РЕПЕТИТОРСКОЕ ДЗ ПО УРОКУ (БЕЗ СПЕЦ-ТЕГА В НАЧАЛЕ): если ученик выполнил задания по теме нашего урока ("${lastLs?.topic || 'Практика'}") или по пунктам нашей карточки/ДЗ — отвечай БЕЗ тегов [NOT_NOTEBOOK] и [SCHOOL_HW] в начале и проведи полноценную проверку:
+   1. 🔍 Что написано у ученика (честно прочитай и расшифруй каждую строчку/пункт).
+   2. 🎯 Сопоставь каждый пункт с нашим заданным ДЗ.
+   3. ✅ Тепло похвали за правильные предложения (с добрыми эмодзи).
+   4. 💡 Разбор ошибок (понятным детским языком, без сложных терминов): объясни, почему ошибка, какое правило вспомнить и как написать правильно. Если какой-то пункт пропущен — мягко укажи его.
+   5. ⭐ Итог: подтверди, что письменная работа проверена и зачтена!
+   Пиши живо, тепло (на "ты"), без символов ** и ###!
+   В самом конце ответа для ВАРИАНТА 3 (нашего ДЗ) обязательно добавь на отдельных строках 2 служебные строки:
+   [SUMMARY_ERRORS]: <кратко 1 строкой до 90 симв. ТОЛЬКО реальная ошибка ученика в работе, или NONE если ошибок нет>
+   [FIXED_TRAPS]: <кратко какие правила/конструкции ученик написал ПРАВИЛЬНО без ошибок, или NONE>`;
+
+    if (submission.kind === 'image') {
+      const visionImages = [submission.base64ImageUrl];
+      if (lessonCards && lessonCards.length > 0) {
+        visionImages.push(...lessonCards.slice(0, 2));
+      }
+      ocrAnalysis = (await askAI(buildAutonomousCheckPrompt(visionImages.length > 1, visionImages.length - 1), '', visionImages, true, true, null, true)) || '';
+      if (isBadAiReply(ocrAnalysis) && visionImages.length > 1) {
+        ocrAnalysis = (await askAI(buildAutonomousCheckPrompt(false, 0), '', [submission.base64ImageUrl], true, true, null, true)) || '';
+      }
+      if (isBadAiReply(ocrAnalysis)) {
+        await new Promise(r => setTimeout(r, 2000));
+        ocrAnalysis = (await askAI(buildAutonomousCheckPrompt(false, 0), '', [submission.base64ImageUrl], true, true, null, true)) || '';
+      }
+    } else {
+      ocrAnalysis = (await askAI(buildAutonomousCheckPrompt(false, 0), '', null, true, true, null, true)) || '';
+      if (isBadAiReply(ocrAnalysis)) {
+        await new Promise(r => setTimeout(r, 1500));
+        ocrAnalysis = (await askAI(buildAutonomousCheckPrompt(false, 0), '', null, true, true, null, true)) || '';
+      }
+    }
+
+    if (isBadAiReply(ocrAnalysis)) {
+      visionFailed = true;
+      ocrAnalysis = '';
+    }
+  } catch (visionErr) {
+    visionFailed = true;
+    console.error('Autonomous HW Vision/Doc check error:', visionErr.message);
+  }
+
+  if (!visionFailed) {
+    ocrAnalysis = ocrAnalysis.trim().replace(/^```(?:text|markdown)?\s*/i, '').replace(/```$/i, '').trim();
+  }
+
+  // 1) НЕ ТЕТРАДЬ / СЛУЧАЙНАЯ КАРТИНКА -> вежливо просим прислать задание, 0% зачёта
+  if (!visionFailed && /^\[NOT_NOTEBOOK\]/i.test(ocrAnalysis)) {
+    const rejectText = ocrAnalysis.replace(/^\[NOT_NOTEBOOK\]\s*/i, '').trim()
+      || `Похоже, это не письменное задание по английскому 😊 Пришли, пожалуйста, фото написанного от руки ДЗ в тетради (или фото школьного упражнения, если нужна помощь), и я сразу всё проверю!`;
+    await bot.sendMessage(chatId, `📸 ${rejectText}`, {
+      reply_markup: buildStudentKeyboard(st, lastLs, chatId)
+    }).catch(() => {});
+    await sendStudentMediaCopyToAdminBot(mediaKind, fileId, {
+      caption: `📸 [${labelWord} — НЕ задание по английскому, ДЗ НЕ зачтено]\n👤 Ученик: ${actor.displayLabel}${caption ? '\n💬 Подпись: ' + caption : ''}\n🤖 Ответ бота: ${rejectText.slice(0, 350)}`
+    });
+    return;
+  }
+
+  // 2) ШКОЛЬНОЕ / ДРУГОЕ ДЗ -> бот сам проверяет, объясняет и помогает, НО НИКОГДА не засчитывает за наше репетиторское ДЗ!
+  if (!visionFailed && (/^\[SCHOOL_HW\]/i.test(ocrAnalysis) || !hasTutorHomework)) {
+    const schoolFeedback = ocrAnalysis.replace(/^\[SCHOOL_HW\]\s*/i, '').trim();
+    const studentSchoolMsg =
+      `🎒 *Проверка школьного ДЗ для ${actor.name}!* ✨\n\n` +
+      `${schoolFeedback}\n\n` +
+      `📌 _Я увидел, что это твоё школьное задание, поэтому полностью проверил и помог разобрать его отдельно! А наше репетиторское ДЗ по уроку «${lastLs?.topic || 'Английский'}» пришли потом отдельным фото тетрадки — я проверю и зачту его в твой прогресс!_ 💪`;
+    await sendCleanMessage(chatId, studentSchoolMsg, {
+      reply_markup: buildStudentKeyboard(st, lastLs, chatId)
+    });
+    await sendStudentMediaCopyToAdminBot(mediaKind, fileId, {
+      caption: `🎒 [ШКОЛЬНОЕ ДЗ — проверено ботом автоматически, наше ДЗ НЕ зачтено]\n👤 Ученик: ${actor.displayLabel}${caption ? '\n💬 Подпись: ' + caption : ''}`
+    });
+    await sendCleanMessage(ADMIN_CHAT_ID,
+      `🎒 [Авторазбор ШКОЛЬНОГО ДЗ для ${actor.displayLabel}]:\n\n${schoolFeedback}`,
+      { reply_markup: { inline_keyboard: [[{ text: '🎤 Ответить ученику (по желанию)', callback_data: `teacher_reply_st:${st.id}` }]] } }
+    ).catch(() => {});
+    return;
+  }
+
+  // Аварийный случай: если одновременно недоступны ВСЕ Vision-провайдеры (и OpenRouter, и Groq) — НЕ засчитываем вслепую ({ accepted: false }), просим ученика повторить отправку через 30 сек
+  if (visionFailed) {
+    if (lastLs && fileId) {
+      await persistPhotoHwData(
+        lastLs,
+        actor,
+        fileId,
+        '⚠️ Ожидает повторной ИИ-проверки (все Vision-модели были кратковременно перегружены)',
+        { accepted: false }
+      );
+    }
+    await sendCleanMessage(
+      chatId,
+      `📸 ${labelWord} получил, ${actor.name}! Сейчас сервис распознавания почерка секунду перегружен, поэтому я ничего не засчитал вслепую. Отправь это же фото ещё раз через 20–30 секунд — я сразу прочитаю каждую строчку, дам разбор ошибок и зачту ДЗ! 🔄✨`,
+      { reply_markup: buildStudentKeyboard(st, lastLs, chatId) }
+    );
+    await sendStudentMediaCopyToAdminBot(mediaKind, fileId, {
+      caption: `⚠️ [Кратковременная перегрузка всех Vision-моделей — ДЗ вслепую НЕ зачтено, ученику предложено переслать через 20–30 сек]\n👤 Ученик: ${actor.displayLabel}`
+    });
+    return;
+  }
+
+  // 3) НАШЕ РЕПЕТИТОРСКОЕ ДЗ — проверено ботом, даём подробную ОС, обновляем ошибки/ловушки в досье и транзакционно засчитываем +55%!
+  const previousPhotoState = {
+    photoSubmitted: !!rawProg.photoSubmitted,
+    photoFileId: rawProg.photoFileId || null,
+    written: !!rawProg.completedSteps.written
+  };
+  rawProg.photoSubmitted = true;
+  rawProg.photoFileId = fileId;
+  rawProg.completedSteps.written = true;
+
+  let updatedProg = getHwCompletionSummary(st, lastLs, chatId, msg.from);
+  let photoPersisted = false;
+  let progressPersisted = false;
+  if (lastLs) {
+    photoPersisted = await persistPhotoHwData(lastLs, actor, fileId, ocrAnalysis, { accepted: true });
+    if (photoPersisted) {
+      updatedProg = getHwCompletionSummary(st, lastLs, chatId, msg.from);
+      progressPersisted = await persistHwProgressPercent(lastLs, updatedProg.pct, actor, st, { autoComplete: false });
+    }
+  }
+  if (!photoPersisted) {
+    rawProg.photoSubmitted = previousPhotoState.photoSubmitted;
+    rawProg.photoFileId = previousPhotoState.photoFileId;
+    rawProg.completedSteps.written = previousPhotoState.written;
+    updatedProg = getHwCompletionSummary(st, lastLs, chatId, msg.from);
+    await sendStudentMediaCopyToAdminBot(mediaKind, fileId, {
+      caption: `⚠️ [Сбой записи фото ДЗ в Supabase — прогресс откачен]\n👤 Ученик: ${actor.displayLabel}`
+    });
+    await sendCleanMessage(chatId, `📸 ${labelWord} проверил, ${actor.name}, но база данных на секунду не ответила. Пришли, пожалуйста, ещё раз через 15 секунд, чтобы я надёжно сохранил твой прогресс!`, { reply_markup: buildStudentKeyboard(st, lastLs, chatId) });
+    return;
+  }
+
+  updatedProg = getHwCompletionSummary(st, lastLs, chatId, msg.from);
+  let submitTagSaved = true;
+  if (updatedProg.canSubmit && progressPersisted) {
+    submitTagSaved = await markHwTagForActor(lastLs, 'СДАНО', actor);
+  }
+  const officiallySubmitted = !!(updatedProg.canSubmit && progressPersisted && submitTagSaved);
+  let newStreak = getActorStreakAndShieldsBot(st, null, actor).streak;
+  if (officiallySubmitted) {
+    try {
+      newStreak = await incrementStudentStreakBot(st, actor, lastLs);
+    } catch (streakError) {
+      console.error('Autonomous HW streak update error:', streakError.message);
+    }
+  }
+  let photoPersistenceWarning = progressPersisted
+    ? ''
+    : '\n\n⚠️ Работа проверена и сохранена, но процент прогресса временно не обновился.';
+  const summaryErrMatch = (ocrAnalysis || '').match(/\[SUMMARY_ERRORS\]:\s*([^\n]+)/i);
+  const fixedTrapsMatch = (ocrAnalysis || '').match(/\[FIXED_TRAPS\]:\s*([^\n]+)/i);
+  const extractedSummaryErr = summaryErrMatch ? summaryErrMatch[1].trim() : '';
+  const extractedFixedTraps = fixedTrapsMatch ? fixedTrapsMatch[1].trim() : '';
+  const cleanedOcrForDisplay = (ocrAnalysis || '')
+    .replace(/\n*\[SUMMARY_ERRORS\]:[^\n]*/gi, '')
+    .replace(/\n*\[FIXED_TRAPS\]:[^\n]*/gi, '')
+    .trim();
+
+  const fallbackOcrText = `✅ Письменное ДЗ по теме «${lastLs?.topic || 'урок'}» проверено и зачтено! Отличная работа! 🌟`;
+  const finalOcrText = cleanedOcrForDisplay || fallbackOcrText;
+  rawProg.photoFeedback = finalOcrText;
+  if (lastLs && cleanedOcrForDisplay) {
+    const feedbackPersisted = await persistPhotoHwData(lastLs, actor, fileId, finalOcrText, { accepted: true });
+    if (!feedbackPersisted) photoPersistenceWarning += '\n\n⚠️ Подробный разбор не удалось повторно записать в карточку урока.';
+    const hasNoErrors = /^none$/i.test(extractedSummaryErr) || /ошибок нет|без ошибок|вс[её]\s+верно|вс[её]\s+правильно/i.test(cleanedOcrForDisplay);
+    if (extractedFixedTraps && !/^none$/i.test(extractedFixedTraps)) {
+      await graduateOldStudentErrorBot(st, extractedFixedTraps).catch(() => {});
+    } else if (hasNoErrors) {
+      await graduateOldStudentErrorBot(st, lastLs?.topic || '').catch(() => {});
+    }
+    if (!hasNoErrors) {
+      const concisePhotoErr = (extractedSummaryErr && !/^none$/i.test(extractedSummaryErr))
+        ? `Фото ДЗ: ${extractedSummaryErr.slice(0, 120)}`
+        : '';
+      if (concisePhotoErr) {
+        try {
+          const errorSaved = await saveHwWarmupErrorsToDossier(st, concisePhotoErr, actor.name, concisePhotoErr);
+          if (!errorSaved) photoPersistenceWarning += '\n\n⚠️ Ошибку из письменного ДЗ не удалось записать в досье.';
+        } catch (memoryError) {
+          console.error('Photo error memory save failed:', memoryError.message);
+          photoPersistenceWarning += '\n\n⚠️ Ошибку из письменного ДЗ не удалось записать в досье.';
+        }
+      }
+    }
+  }
+
+  const submissionStatusText = officiallySubmitted ? 'ДЗ официально закрыто ✅' : 'Письменная часть (+55%) зачтена, ждём 1 мини-разминку до 75%';
+  const unlockFooter = officiallySubmitted
+    ? `👇 *Порог 75% + письменная работа достигнут! ДЗ официально зачтено (🔥 серия: ${newStreak} ДЗ подряд)!*`
+    : `👇 *Письменная работа дала +55% (сейчас ${updatedProg.pct}% из 75%)!* Чтобы официально закрыть ДЗ и получить +1 к огоньку 🔥, пройди хотя бы 1 быструю разминку кнопкой ниже (*«🔤 5 слов»*, *«📖 Правило»* или *«📝 Тестик»* — всего 2 минуты, +20%)!`;
+  const studentOcrMsg = `📸 *Письменное ДЗ проверено и зачтено, ${actor.name}!* 🌟\n📊 *Готовность ДЗ: ${updatedProg.pct}%* | 🔥 *Серия ДЗ: ${newStreak}*\n\n🤖 *Разбор твоего письменного ДЗ:*\n${finalOcrText}\n\n${unlockFooter}${photoPersistenceWarning}`;
+  await bot.sendMessage(chatId, studentOcrMsg, {
+    parse_mode: 'Markdown',
+    reply_markup: buildStudentKeyboard(st, lastLs, chatId)
+  }).catch(() => bot.sendMessage(chatId, studentOcrMsg, { reply_markup: buildStudentKeyboard(st, lastLs, chatId) }));
+
+  // Информационная копия Игорю (БЕЗ необходимости нажимать ручные кнопки зачтения!)
+  await sendStudentMediaCopyToAdminBot(mediaKind, fileId, {
+    caption: `📸 *[АВТОПРОВЕРКА ДЗ БОТОМ — ЗАЧТЕНО ✅]*\n👤 *Ученик:* ${actor.displayLabel}\n${caption ? '💬 Подпись: ' + caption + '\n' : ''}📊 *Готовность ДЗ:* ${updatedProg.pct}% (${submissionStatusText})\n📌 *Заданное ДЗ:* ${(cleanHw || 'Письменное задание по теме урока').slice(0, 350)}`,
+    parse_mode: 'Markdown'
+  });
+
+  const teacherOcrCopy = `📨 *Автономная ОС бота по письменному ДЗ (${actor.displayLabel}):*\n📊 *Готовность ДЗ:* ${updatedProg.pct}% (${submissionStatusText})\n${updatedProg.groupBreakdownText ? `👥 *В группе:*\n${updatedProg.groupBreakdownText}\n` : ''}✅ *Сделано:* ${updatedProg.doneList.join(', ')}\n⏳ *Осталось:* ${updatedProg.todoList.join(', ') || 'Ничего'}\n\n🤖 *Текст ОС, отправленный ученику:*\n${finalOcrText}${photoPersistenceWarning}`;
+  const infoKb = [[{ text: '🎤 Ответить ученику (по желанию)', callback_data: `teacher_reply_st:${st.id}` }]];
+  await bot.sendMessage(ADMIN_CHAT_ID, teacherOcrCopy, {
+    parse_mode: 'Markdown',
+    reply_markup: { inline_keyboard: infoKb }
+  }).catch(() => bot.sendMessage(ADMIN_CHAT_ID, teacherOcrCopy, { reply_markup: { inline_keyboard: infoKb } }));
+}
+
+// Student document handler (uncompressed images, DOCX, PPTX, TXT, PDF — 100% autonomous verification)
 bot.on('document', async (msg) => {
   const chatId = msg.chat.id;
   if (String(chatId) === ADMIN_CHAT_ID) return;
@@ -6923,48 +7380,87 @@ bot.on('document', async (msg) => {
   const found = await findStudentByTgChatId(chatId);
   if (!found) return;
   const st = found.student;
-
-  const lastLs = await getLatestLessonWithMaterials(st.id);
   const docActor = resolveStudentActor(st, chatId, msg.from);
+  const lastLs = await getLatestLessonWithMaterials(st.id);
 
-  // PDF/изображение в виде документа нельзя считать выполненным ДЗ без проверки содержимого.
-  // Сохраняем файл как ожидающий ручной проверки и не меняем прогресс/стрик.
   const docMime = (msg.document?.mime_type || '').toLowerCase();
   const docName = (msg.document?.file_name || '').toLowerCase();
-  const isHwDoc = docMime.startsWith('image/') || docMime === 'application/pdf' || /\.(jpe?g|png|gif|webp|heic|pdf)$/.test(docName);
-  const currentProg = getHwCompletionSummary(st, lastLs, chatId, msg.from);
-  let pendingDocSaved = false;
-  if (isHwDoc && lastLs) {
-    pendingDocSaved = await persistPhotoHwData(
+  const fileSize = Number(msg.document?.file_size) || 0;
+
+  const isSupportedImageDoc = (docMime.startsWith('image/') && !docMime.includes('heic') && !docMime.includes('heif'))
+    || /\.(jpe?g|png|webp|gif)$/.test(docName);
+  const isExtractableTextDoc = docMime === 'application/pdf'
+    || docMime.startsWith('text/')
+    || docMime.includes('wordprocessingml')
+    || docMime.includes('presentationml')
+    || /\.(pdf|docx|pptx|txt|md|csv|html?)$/.test(docName);
+
+  try {
+    if ((isSupportedImageDoc || isExtractableTextDoc) && fileSize <= 15 * 1024 * 1024) {
+      bot.sendChatAction(chatId, 'typing').catch(() => {});
+      const fileLink = await bot.getFileLink(msg.document.file_id);
+      const fileRes = await fetch(fileLink);
+      if (fileRes.ok) {
+        const fileBuf = Buffer.from(await fileRes.arrayBuffer());
+
+        // 1) Несжатое фото тетрадки или учебника файлом -> проверяем полноценным Vision ИИ!
+        if (isSupportedImageDoc) {
+          const normalizedMime = docMime.startsWith('image/')
+            ? docMime
+            : (docName.endsWith('.png') ? 'image/png' : (docName.endsWith('.webp') ? 'image/webp' : 'image/jpeg'));
+          const base64ImageUrl = `data:${normalizedMime};base64,${fileBuf.toString('base64')}`;
+          await processAutonomousStudentHomeworkSubmission(msg, st, docActor, {
+            kind: 'image',
+            base64ImageUrl,
+            fileId: msg.document.file_id,
+            mediaKind: 'document',
+            fileName: msg.document.file_name || 'photo.jpg',
+            caption: msg.caption || ''
+          });
+          return;
+        }
+
+        // 2) Текстовый документ / DOCX / PPTX / текстовый PDF -> извлекаем текст и автономно проверяем ИИ!
+        const extractedText = await extractTextFromStudentDocumentBuffer(fileBuf, docMime, docName);
+        if (extractedText && extractedText.length >= 12) {
+          await processAutonomousStudentHomeworkSubmission(msg, st, docActor, {
+            kind: 'text_doc',
+            extractedText,
+            fileId: msg.document.file_id,
+            mediaKind: 'document',
+            fileName: msg.document.file_name || 'document',
+            caption: msg.caption || ''
+          });
+          return;
+        }
+      }
+    }
+  } catch (docErr) {
+    console.error('Autonomous student document check error:', docErr.message);
+  }
+
+  // 3) Скан PDF без текстового слоя / HEIC / бинарный архив: НЕ засчитываем «кота в мешке» ({ accepted: false })
+  // и НЕ дёргаем Игоря ручной проверкой — сразу просим ученика скинуть обычное фото/скриншот страницы!
+  if (lastLs && msg.document?.file_id) {
+    await persistPhotoHwData(
       lastLs,
       docActor,
       msg.document.file_id,
-      `⚠️ Файл «${msg.document.file_name || 'без названия'}» ожидает ручной проверки учителя`,
+      `⚠️ Файл «${msg.document.file_name || 'документ'}» без читаемого текста/изображения — ученику предложено прислать фото/скриншот`,
       { accepted: false }
     );
   }
-
-  const studentDocReply = isHwDoc
-    ? `📄 Спасибо, *${docActor.shortName}*! Я получил файл с ДЗ и передал его Игорю на ручную проверку. До проверки прогресс не меняю, чтобы случайно не зачесть не тот файл.`
-    : `📁 Файл получил и передал Игорю! Но письменное ДЗ засчитывается только по 📸 фото тетради или PDF/изображению задания после проверки.`;
-  await bot.sendMessage(chatId, studentDocReply, {
+  const currentProg = getHwCompletionSummary(st, lastLs, chatId, msg.from);
+  const studentUnreadableDocReply =
+    `📄 Спасибо, *${docActor.shortName}*! Я открыл файл «${msg.document?.file_name || 'документ'}», но внутри скан без текстового слоя (или формат телефона HEIC), поэтому до проверки прогресс не меняю.\n\n` +
+    `📸 *Пришли, пожалуйста, просто обычное фото или скриншот страницы прямо сюда в чат* — я за 5 секунд прочитаю каждую строчку, разберу ошибки и сразу зачту ДЗ (или помогу со школьным заданием)! ✨`;
+  await bot.sendMessage(chatId, studentUnreadableDocReply, {
     parse_mode: 'Markdown',
     reply_markup: buildStudentKeyboard(st, lastLs, chatId)
   }).catch(() => {});
 
-  const actorCode = docActor.tagKey === 'АРИНА' ? 'A' : (docActor.tagKey === 'МАТВЕЙ' ? 'M' : 'S');
-  const manualKb = isHwDoc && lastLs && pendingDocSaved
-    ? { inline_keyboard: [[{ text: '✅ Проверить и зачесть файл', callback_data: `lesson_hw_checked_actor:${lastLs.id}:${actorCode}` }]] }
-    : undefined;
-  const storageStatus = isHwDoc
-    ? (pendingDocSaved ? '✅ Файл записан как ожидающий проверки.' : '⚠️ Файл не записался в карточку урока; проверь и зачти вручную.')
-    : 'ℹ️ Формат не считается письменным ДЗ.';
-  await bot.sendDocument(ADMIN_CHAT_ID, msg.document.file_id, {
-    caption: `📄 *Файл от ученика: ${docActor.displayLabel}* (${msg.document.file_name || 'файл'})\n📊 *Текущий прогресс без зачёта файла:* ${currentProg.pct}%\n${storageStatus}\n\n📨 *Копия ответа ученику:*\n${studentDocReply}`,
-    parse_mode: 'Markdown',
-    reply_markup: manualKb
-  }).catch(async () => {
-    await bot.forwardMessage(ADMIN_CHAT_ID, chatId, msg.message_id).catch(() => {});
+  await sendStudentMediaCopyToAdminBot('document', msg.document?.file_id, {
+    caption: `📄 [Файл без текстового слоя / HEIC от ${docActor.displayLabel} — прогресс НЕ изменён (${currentProg.pct}%), бот попросил ученика прислать обычное фото/скриншот для автопроверки]`
   });
 });
 
@@ -10339,88 +10835,60 @@ ${reportsHistory || 'пока нет проведённых уроков'}
       return bot.sendMessage(chatId, '🔒 Доступ только по ссылке-приглашению преподавателя.');
     }
     const st = found.student;
+    if (msg.document) return; // Документы учеников полностью обрабатываются автономным bot.on('document') выше
     const actor = resolveStudentActor(st, chatId, msg.from);
     let studentText = msg.text || '';
     const isPhotoSubmission = !!(msg.photo && msg.photo.length > 0);
     const isVoiceSubmission = !!(msg.voice || msg.video_note);
-    
-    // Check if this is a School Homework request (НЕ перехватываем обычные новости типа «в школе получил 8»!)
-    // [FIX] запрос школьного ДЗ живёт 30 минут: просроченная запись удалялась не всегда и
-    // навсегда перехватывала ЛЮБЫЕ фото ученика, не давая сдать обычное ДЗ
+
+    // Автономная ИИ-проверка фото от ученика (сам отличает [NOT_NOTEBOOK] / [SCHOOL_HW] / наше репетиторское ДЗ, проверяет и засчитывает без участия Игоря!)
+    if (isPhotoSubmission) {
+      try {
+        const optimalPhoto = pickOptimalTelegramPhoto(msg.photo);
+        const largestPhoto = msg.photo[msg.photo.length - 1];
+        const photoUrl = await bot.getFileLink(optimalPhoto.file_id);
+        let base64ImageUrl = photoUrl;
+        try {
+          const pRes = await fetch(photoUrl);
+          if (pRes.ok) {
+            const pBuf = await pRes.arrayBuffer();
+            base64ImageUrl = `data:image/jpeg;base64,${Buffer.from(pBuf).toString('base64')}`;
+          }
+        } catch (_) {}
+
+        await processAutonomousStudentHomeworkSubmission(msg, st, actor, {
+          kind: 'image',
+          base64ImageUrl,
+          fileId: largestPhoto.file_id,
+          mediaKind: 'photo',
+          fileName: 'notebook_photo.jpg',
+          caption: msg.caption || ''
+        });
+        return;
+      } catch (photoErr) {
+        console.error('Photo submission error:', photoErr.message);
+        const fallbackPhotoId = msg.photo?.[msg.photo.length - 1]?.file_id;
+        if (fallbackPhotoId) {
+          await bot.sendPhoto(ADMIN_CHAT_ID, fallbackPhotoId, {
+            caption: `⚠️ [Технический сбой при чтении фото — ДЗ вслепую не зачтено]\n👤 Ученик: ${actor.displayLabel}\nОшибка: ${String(photoErr.message || photoErr).slice(0, 250)}`
+          }).catch(() => {});
+        }
+        await sendCleanMessage(chatId, `📸 Фото получил, ${actor.name}, но при загрузке произошла секундная заминка связи, поэтому прогресс пока не изменён. Отправь это же фото ещё раз через 15 секунд — я сразу проверю и зачту его! 🔄`, { reply_markup: buildStudentKeyboard(st, null, chatId) }).catch(() => {});
+        return;
+      }
+    }
+
+    // Явный текстовый запрос помощи со школьным ДЗ (НЕ перехватываем обычные новости типа «в школе получил 8»!)
     const schoolHwReq = activeSchoolHwRequests.get(String(chatId));
     const schoolHwReqFresh = schoolHwReq && (Date.now() - (schoolHwReq.timestamp || 0) < 30 * 60 * 1000);
     if (schoolHwReq && !schoolHwReqFresh) activeSchoolHwRequests.delete(String(chatId));
-    const isExplicitSchoolPhoto = isPhotoSubmission && (
-      schoolHwReqFresh ||
-      (msg.caption && /школ|school|в школе|школьн|проверь|помоги/i.test(msg.caption))
-    );
     const isExplicitSchoolText = !isPhotoSubmission && (
       schoolHwReqFresh ||
       /(?:помоги|проверь|разбери|объясни|реши|сдела).*школ|школьн\w*\s+(?:дз|домаш|задан|упражн|сочинен|текст)/i.test(studentText || '')
     );
-    const isSchoolHw = isExplicitSchoolPhoto || isExplicitSchoolText;
 
-    if (isExplicitSchoolPhoto) {
-      // СРАЗУ проверяем школьное фото через Vision ИИ (не заставляя ребёнка ждать, и НЕ засчитывая за карточку нашего урока!)
-      activeSchoolHwRequests.delete(String(chatId));
-      bot.sendChatAction(chatId, 'typing');
-      const photoIndex = msg.photo.length > 1 ? msg.photo.length - 2 : 0;
-      const largestPhoto = msg.photo[msg.photo.length - 1];
-      let base64SchoolImg = null;
-      try {
-        const pLink = await bot.getFileLink(msg.photo[photoIndex].file_id);
-        base64SchoolImg = pLink;
-        const pRes = await fetch(pLink);
-        if (pRes.ok) {
-          const pBuf = await pRes.arrayBuffer();
-          base64SchoolImg = `data:image/jpeg;base64,${Buffer.from(pBuf).toString('base64')}`;
-        }
-      } catch (_) {}
-
-      const lastLsSch = await getLatestLessonWithMaterials(st.id);
-      const schoolVisionPrompt = `Ты — добрый, внимательный и сильный преподаватель английского языка для ученика ${actor.name} (${st.grade || 'школьник'}).
-Ученик прислал ФОТО своего ШКОЛЬНОГО задания по английскому (сочинение, тетрадь или упражнение из учебника).
-Комментарий ученика: "${msg.caption || 'Проверь, пожалуйста, моё школьное ДЗ'}".
-
-ТВОЯ ЗАДАЧА:
-1. 🔍 Внимательно расшифруй, что написано на фото (каждое предложение или пункт).
-2. ✅ Похвали за старание и удачные фразы.
-3. 💡 Подробно, по-доброму разбери каждую ошибку (грамматика, артикли, времена, орфография) и объясни просто, ПОЧЕМУ так правильно.
-4. ✏️ Напиши чистый исправленный вариант текста/ответов, чтобы ребёнок мог легко исправить у себя в тетради.
-Пиши тепло (на "ты"), с эмодзи, без звёздочек **!`;
-
-      let schoolFeedback = '';
-      if (base64SchoolImg) {
-        try {
-          const vRes = await askAI(schoolVisionPrompt, '', [base64SchoolImg], true, true, null, true);
-          if (vRes && !/Не удалось получить ответ/i.test(vRes)) schoolFeedback = vRes;
-        } catch (se) {
-          console.error('Direct school photo Vision error:', se.message);
-        }
-      }
-      if (!schoolFeedback) {
-        schoolFeedback = `Я получил твоё фото школьного задания и уже передал его Игорю! Если текст на фото мелкий — можешь сфотографировать поближе или переписать пару предложений, и я сразу помогу разобрать! 💪`;
-      }
-
-      const studentSchoolMsg =
-        `🎒 *Проверка твоего школьного ДЗ, ${actor.name}!* ✨\n\n` +
-        `${schoolFeedback}\n\n` +
-        `📌 _Это твоё школьное задание — я разобрал его отдельно (оно не засчитывается вместо нашей карточки по уроку «${lastLsSch?.topic || 'Английский'}»). Если остались вопросы — пиши!_ 😊`;
-      await sendCleanMessage(chatId, studentSchoolMsg, {
-        reply_markup: buildStudentKeyboard(st, lastLsSch, chatId)
-      });
-      await bot.sendPhoto(ADMIN_CHAT_ID, largestPhoto.file_id, {
-        caption: `🎒 [ШКОЛЬНОЕ ДЗ — проверено ботом сразу, ДЗ по нашему уроку НЕ зачтено]\n👤 Ученик: ${actor.displayLabel}${msg.caption ? `\n💬 Подпись: «${msg.caption}»` : ''}`
-      }).catch(() => {});
-      await sendCleanMessage(ADMIN_CHAT_ID,
-        `🎒 [Копия разбора ШКОЛЬНОГО ДЗ для ${actor.displayLabel}]:\n\n${schoolFeedback}`,
-        { reply_markup: { inline_keyboard: [[{ text: '🎤 Ответить ученику (голосом/текстом)', callback_data: `teacher_reply_st:${st.id}` }]] } }
-      ).catch(() => {});
-      return;
-    }
-
-    if (isSchoolHw) {
-      // СРАЗУ помогаем ребёнку с текстовым/голосовым школьным ДЗ (без ожидания ручного согласования и НЕ засчитывая за карточку нашего урока!)
+    if (isExplicitSchoolText && studentText.trim()) {
+      // СРАЗУ помогаем ребёнку с текстовым школьным ДЗ (без ожидания ручного согласования и НЕ засчитывая за карточку нашего урока!)
       activeSchoolHwRequests.delete(String(chatId));
       bot.sendChatAction(chatId, 'typing');
       const lastLsSch = await getLatestLessonWithMaterials(st.id);
@@ -10439,11 +10907,17 @@ ${shwAcademic ? `\nАКАДЕМИЧЕСКАЯ СПРАВКА ПО ПРАВИЛУ
       try {
         const shwRes = await executeFunctionCall('generate_lesson_plan', { prompt: schoolTextPrompt });
         schoolHelpReply = shwRes?.generated_plan || '';
+        if (!schoolHelpReply) {
+          const directSchoolReply = await askAI(schoolTextPrompt, '', null, true, true, null, true);
+          if (directSchoolReply && !/Не удалось получить ответ/i.test(directSchoolReply)) {
+            schoolHelpReply = directSchoolReply;
+          }
+        }
       } catch (shwErr) {
         console.error('Direct school text help error:', shwErr.message);
       }
       if (!schoolHelpReply) {
-        schoolHelpReply = `Я получил твоё школьное задание и передал его Игорю! Попробуй прислать фото страницы учебника или написать предложения по пунктам (1, 2, 3...), и я сразу помогу разобрать каждое! 💪`;
+        schoolHelpReply = `Пришли, пожалуйста, фото страницы школьного учебника/тетради или напиши предложения по пунктам (1, 2, 3...) — и я сразу подробно разберу каждое предложение и правило! 💪`;
       }
 
       const fullStudentSchoolMsg =
@@ -10461,284 +10935,6 @@ ${shwAcademic ? `\nАКАДЕМИЧЕСКАЯ СПРАВКА ПО ПРАВИЛУ
         { reply_markup: { inline_keyboard: [[{ text: '🎤 Дополнить от себя ученику', callback_data: `teacher_reply_st:${st.id}` }]] } }
       ).catch(() => {});
       return;
-    }
-    
-    // Vision AI for student notebook photo submission
-    if (isPhotoSubmission) {
-      try {
-        bot.sendChatAction(chatId, 'typing');
-        const photoIndex = msg.photo.length > 1 ? msg.photo.length - 2 : 0;
-        const largestPhoto = msg.photo[msg.photo.length - 1];
-        const photoUrl = await bot.getFileLink(msg.photo[photoIndex].file_id);
-        let base64ImageUrl = photoUrl;
-        try {
-          const pRes = await fetch(photoUrl);
-          if (pRes.ok) {
-            const pBuf = await pRes.arrayBuffer();
-            base64ImageUrl = `data:image/jpeg;base64,${Buffer.from(pBuf).toString('base64')}`;
-          }
-        } catch (_) {}
-
-        const lastLs = await getLatestLessonWithMaterials(st.id);
-        const rawLessonHomework = lastLs?.homework || '';
-        const cleanHw = cleanHomeworkTextBot(rawLessonHomework);
-        const hasTutorHomework = !!lastLs && (cleanHw.length >= 5 || rawLessonHomework.includes('[КАРТОЧКИ_ДЗ]') || rawLessonHomework.includes('[ТЕКСТ_КАРТОЧЕК]'));
-        const rawProg = getPracticeProgress(st.id, lastLs?.id, actor.tagKey);
-
-        // First run Vision OCR to verify it's actually a notebook/written work (not a Telegram screenshot or random picture)
-        let ocrAnalysis = '';
-        let visionFailed = false;
-        try {
-          const { cards: lessonCards } = extractAttachedCards(lastLs?.homework || '');
-          let cardTasks = '';
-          const cardTextMatch = (lastLs?.homework || '').match(/\[ТЕКСТ_КАРТОЧЕК\]:([\s\S]*?)\[\/ТЕКСТ_КАРТОЧЕК\]/);
-          if (cardTextMatch) {
-            cardTasks = cardTextMatch[1].trim();
-          }
-
-          const buildOcrPrompt = (hasAttachedCards, numCards) => `Ты — добрый, чуткий, внимательный и профессиональный детский преподаватель английского языка для ученика ${actor.name} (${st.grade || 'школьник'}).
-Ученик прислал изображение в чат.
-
-СНАЧАЛА ОПРЕДЕЛИ ТИП ИЗОБРАЖЕНИЯ 1 (СТРОГО ОДИН ИЗ 3 ВАРИАНТОВ):
-1) НЕ ТЕТРАДЬ: если на Изображении 1 НЕТ тетради/учебника/письменной работы (например, скриншот Telegram-чата, мем, селфи, картинка из интернета или пустой лист) — начни ответ СТРОГО с тега [NOT_NOTEBOOK] и по-доброму попроси прислать фото написанного от руки задания.
-2) ШКОЛЬНОЕ / ДРУГОЕ ДЗ ПО АНГЛИЙСКОМУ: если на Изображении 1 ЕСТЬ рукописная тетрадка, упражнение или сочинение на английском, НО оно НЕ совпадает с темой нашего урока ("${lastLs?.topic || 'Практика'}") и не совпадает с нашей PNG-карточкой (например, школьное сочинение, упражнение из школьного учебника на другую тему) — начни ответ СТРОГО с тега [SCHOOL_HW], И ОБЯЗАТЕЛЬНО ПОЛНОСТЬЮ ПРОВЕРЬ И ПОМОГИ УЧЕНИКУ С ЭТИМ ШКОЛЬНЫМ ЗАДАНИЕМ:
-   - 🔍 Расшифруй, что написал ученик (или что задано в упражнении).
-   - ✅ Похвали за старание и правильные места.
-   - 💡 Подробно, по-доброму разбери каждую ошибку (грамматика, правописание, артикли, времена) и напиши, как сказать/написать правильно.
-   - ✏️ Если это упражнение с пропусками — помоги разобрать по правилу, как его выполнить.
-3) НАШЕ ДЗ ПО КАРТОЧКЕ УРОКА: если работа в тетради соответствует теме нашего урока / выданной карточке — отвечай БЕЗ спец-тегов в начале.
-
-${hasAttachedCards ? `К сообщению прикреплены изображения:
-- Изображение 1: Фото тетрадки ученика.
-- Изображение 2${numCards > 1 ? ' и 3' : ''}: Исходная PNG-карточка с письменным заданием, выданная преподавателем к этому уроку.\n` : ''}
-${cardTasks ? `ЭТАЛОННЫЕ ЗАДАНИЯ/ОТВЕТЫ К НАШЕМУ УРОКУ:\n${cardTasks}\n` : ''}
-Тема нашего урока: "${lastLs?.topic || 'Практика английского языка'}".
-Заданное письменное ДЗ к нашему уроку: "${cleanHw || 'Выполнить письменное упражнение с карточки в тетради'}".
-
-Если это вариант 3 (НАШЕ ДЗ ПО УРОКУ), проверь работу:
-1. 🔍 Что написано в тетрадке (расшифруй каждую строчку/номер, как написал ребёнок).
-2. 🎯 Сопоставь с выданным заданием (номера 1, 2, 3... или предложения с PNG-карточки).
-3. ✅ Похвали за правильные ответы (с добрыми детскими эмодзи).
-4. 💡 Разбор ошибок (по-доброму, понятным детским языком, без заумной академической терминологии):
-   - Объясни, почему здесь ошибка и какое правило нужно вспомнить (время глагола, артикль, единственное/множественное число, апостроф, форма слова).
-   - Напиши, как правильно пишется предложение.
-5. ⭐ Оценка и вердикт: подтверди, что письменное ДЗ в тетради ЗАЧТЕНО, и напомни нажать кнопку «✅ Я сделал(а) ДЗ!» под сообщением.
-Пиши воодушевляюще и тепло, без символов **!
-В самом конце ответа на отдельных строках добавь 2 служебные строки (для журнала преподавателя):
-[SUMMARY_ERRORS]: <кратко 1 строкой до 90 симв. ТОЛЬКО конкретная ошибка ученика в тетради, или NONE если ошибок нет>
-[FIXED_TRAPS]: <кратко какие правила/слова ученик написал ПРАВИЛЬНО без ошибок, или NONE>`;
-
-          const visionImages = [base64ImageUrl];
-          if (lessonCards && lessonCards.length > 0) {
-            visionImages.push(...lessonCards.slice(0, 2));
-          }
-          const isBadVisionReply = (txt) => !txt || !txt.trim() || /Не удалось получить ответ/i.test(txt);
-
-          ocrAnalysis = (await askAI(buildOcrPrompt(visionImages.length > 1, visionImages.length - 1), '', visionImages, true, true, null, true)) || '';
-          // Retry with ONLY the student's photo if multi-image Vision failed or timed out
-          if (isBadVisionReply(ocrAnalysis) && visionImages.length > 1) {
-            ocrAnalysis = (await askAI(buildOcrPrompt(false, 0), '', [base64ImageUrl], true, true, null, true)) || '';
-          }
-          if (isBadVisionReply(ocrAnalysis)) {
-            visionFailed = true;
-            ocrAnalysis = '';
-          }
-        } catch (visionErr) {
-          visionFailed = true;
-          console.error('Vision OCR error:', visionErr.message);
-        }
-
-        if (!visionFailed) {
-          ocrAnalysis = ocrAnalysis.trim().replace(/^```(?:text)?\s*/i, '').replace(/```$/i, '').trim();
-        }
-
-        // 1) Reject non-notebook images (e.g. Telegram chat screenshots, random pictures) without marking HW as done!
-        if (!visionFailed && /^\[NOT_NOTEBOOK\]/i.test(ocrAnalysis.trim())) {
-          const rejectText = ocrAnalysis.replace(/^\[NOT_NOTEBOOK\]\s*/i, '').trim()
-            || `Похоже, это не фото тетрадки с письменным заданием 😊 Пришли, пожалуйста, именно фото написанного от руки ДЗ в тетради, и я сразу проверю и зачту его!`;
-          await bot.sendMessage(chatId, `📸 ${rejectText}`, {
-            reply_markup: buildStudentKeyboard(st, lastLs, chatId)
-          }).catch(() => {});
-          await bot.sendPhoto(ADMIN_CHAT_ID, largestPhoto.file_id, {
-            caption: `📸 [Фото от ученика — НЕ тетрадь, ДЗ НЕ зачтено]\n👤 Ученик: ${actor.displayLabel}${msg.caption ? '\n💬 Подпись: ' + msg.caption : ''}\n🤖 Ответ бота: ${rejectText.slice(0, 350)}`
-          }).catch(() => {});
-          return;
-        }
-
-        // 2) Auto-detected SCHOOL / OTHER English HW (or no tutor HW assigned yet): check & help immediately, NEVER mark tutor's lesson HW done!
-        if (!visionFailed && (/^\[SCHOOL_HW\]/i.test(ocrAnalysis.trim()) || !hasTutorHomework)) {
-          const schoolFeedback = ocrAnalysis.replace(/^\[SCHOOL_HW\]\s*/i, '').trim();
-          const studentSchoolMsg =
-            `🎒 *Проверка школьного ДЗ для ${actor.name}!* ✨\n\n` +
-            `${schoolFeedback}\n\n` +
-            `📌 _Я увидел, что это твоё школьное задание, поэтому проверил и помог разобрать его отдельно! А когда сделаешь письменное ДЗ по нашему уроку «${lastLs?.topic || 'Английский'}» — просто пришли его фото сюда, и я зачту его в прогресс!_ 💪`;
-          await sendCleanMessage(chatId, studentSchoolMsg, {
-            reply_markup: buildStudentKeyboard(st, lastLs, chatId)
-          });
-          await bot.sendPhoto(ADMIN_CHAT_ID, largestPhoto.file_id, {
-            caption: `🎒 [ШКОЛЬНОЕ ДЗ — проверено ботом отдельно, ДЗ по нашему уроку НЕ зачтено]\n👤 Ученик: ${actor.displayLabel}${msg.caption ? '\n💬 Подпись: ' + msg.caption : ''}`
-          }).catch(() => {});
-          await sendCleanMessage(ADMIN_CHAT_ID,
-            `🎒 [Копия разбора ШКОЛЬНОГО ДЗ для ${actor.displayLabel}]:\n\n${schoolFeedback}`,
-            { reply_markup: { inline_keyboard: [[{ text: '🎤 Ответить ученику (голосом/текстом)', callback_data: `teacher_reply_st:${st.id}` }]] } }
-          ).catch(() => {});
-          return;
-        }
-
-        if (visionFailed) {
-          // [FIX] ИИ-зрение недоступно — НЕ зачитываем ДЗ автоматически (иначе кот = сданное ДЗ):
-          // фото сохраняется в урок, но шаг written/теги/стрик ставит только учитель вручную
-          let pendingPhotoSaved = false;
-          if (lastLs) {
-            pendingPhotoSaved = await persistPhotoHwData(
-              lastLs,
-              actor,
-              largestPhoto.file_id,
-              '⚠️ Фото ожидает проверки учителя (Vision временно недоступен)',
-              { accepted: false }
-            );
-          }
-          const manualKb = [];
-          const actorCode = actor.tagKey === 'АРИНА' ? 'A' : (actor.tagKey === 'МАТВЕЙ' ? 'M' : 'S');
-          if (lastLs && pendingPhotoSaved) manualKb.push([{ text: '✅ Проверить и зачесть фото', callback_data: `lesson_hw_checked_actor:${lastLs.id}:${actorCode}` }]);
-          const pendingSaveStatus = pendingPhotoSaved
-            ? '✅ Фото сохранено в карточке как ожидающее ручной проверки.'
-            : '⚠️ Фото НЕ записалось в карточку урока; зачесть его нужно вручную после проверки.';
-          await bot.sendPhoto(ADMIN_CHAT_ID, largestPhoto.file_id, {
-            caption: `📸 *[ФОТО ТЕТРАДКИ — Vision НЕ СМОГ РАСПОЗНАТЬ, нужно ручное зачтение]*\n👤 *Ученик:* ${actor.displayLabel}\n📌 *Заданное ДЗ:* ${(cleanHw || '—').slice(0, 300)}\n${pendingSaveStatus}`,
-            parse_mode: 'Markdown',
-            reply_markup: manualKb.length ? { inline_keyboard: manualKb } : undefined
-          }).catch(() => {});
-          await sendCleanMessage(chatId, `📸 Фото тетрадки получил, ${actor.name}! Но сейчас я не могу сам проверить почерк — я передал фото Игорю лично, и он зачтёт твоё ДЗ вручную. Молодец, что написал(а) от руки! ✍️🌟`, { reply_markup: buildStudentKeyboard(st, lastLs, chatId) });
-          return;
-        }
-
-        const previousPhotoState = {
-          photoSubmitted: !!rawProg.photoSubmitted,
-          photoFileId: rawProg.photoFileId || null,
-          written: !!rawProg.completedSteps.written
-        };
-        rawProg.photoSubmitted = true;
-        rawProg.photoFileId = largestPhoto.file_id;
-        rawProg.completedSteps.written = true;
-
-        let updatedProg = getHwCompletionSummary(st, lastLs, chatId, msg.from);
-        let photoPersisted = false;
-        let progressPersisted = false;
-        if (lastLs) {
-          photoPersisted = await persistPhotoHwData(lastLs, actor, largestPhoto.file_id, ocrAnalysis, { accepted: true });
-          if (photoPersisted) {
-            updatedProg = getHwCompletionSummary(st, lastLs, chatId, msg.from);
-            progressPersisted = await persistHwProgressPercent(lastLs, updatedProg.pct, actor, st, { autoComplete: false });
-          }
-        }
-        if (!photoPersisted) {
-          rawProg.photoSubmitted = previousPhotoState.photoSubmitted;
-          rawProg.photoFileId = previousPhotoState.photoFileId;
-          rawProg.completedSteps.written = previousPhotoState.written;
-          updatedProg = getHwCompletionSummary(st, lastLs, chatId, msg.from);
-          await bot.sendPhoto(ADMIN_CHAT_ID, largestPhoto.file_id, {
-            caption: `⚠️ [ФОТО ДЗ НЕ ЗАПИСАЛОСЬ В БАЗУ — НУЖНА РУЧНАЯ ПРОВЕРКА]\n👤 Ученик: ${actor.displayLabel}\n📌 ДЗ: ${(cleanHw || '—').slice(0, 300)}`
-          }).catch(() => {});
-          await sendCleanMessage(chatId, `📸 Фото получил, ${actor.name}, но сейчас не смог надёжно записать результат проверки. Я передал его Игорю — прогресс пока не изменён, чтобы ничего не засчитать ошибочно.`, { reply_markup: buildStudentKeyboard(st, lastLs, chatId) });
-          return;
-        }
-
-        updatedProg = getHwCompletionSummary(st, lastLs, chatId, msg.from);
-        let submitTagSaved = true;
-        if (updatedProg.canSubmit && progressPersisted) {
-          submitTagSaved = await markHwTagForActor(lastLs, 'СДАНО', actor);
-        }
-        const officiallySubmitted = !!(updatedProg.canSubmit && progressPersisted && submitTagSaved);
-        let newStreak = getActorStreakAndShieldsBot(st, null, actor).streak;
-        if (officiallySubmitted) {
-          try {
-            newStreak = await incrementStudentStreakBot(st, actor, lastLs);
-          } catch (streakError) {
-            console.error('Photo HW streak update error:', streakError.message);
-          }
-        }
-        let photoPersistenceWarning = progressPersisted
-          ? ''
-          : '\n\n⚠️ Фото проверено и сохранено, но процент прогресса не обновился. Игорь получил уведомление.';
-        const summaryErrMatch = (ocrAnalysis || '').match(/\[SUMMARY_ERRORS\]:\s*([^\n]+)/i);
-        const fixedTrapsMatch = (ocrAnalysis || '').match(/\[FIXED_TRAPS\]:\s*([^\n]+)/i);
-        const extractedSummaryErr = summaryErrMatch ? summaryErrMatch[1].trim() : '';
-        const extractedFixedTraps = fixedTrapsMatch ? fixedTrapsMatch[1].trim() : '';
-        const cleanedOcrForDisplay = (ocrAnalysis || '')
-          .replace(/\n*\[SUMMARY_ERRORS\]:[^\n]*/gi, '')
-          .replace(/\n*\[FIXED_TRAPS\]:[^\n]*/gi, '')
-          .trim();
-
-        const fallbackOcrText = `✅ Фото тетрадки (${lastLs?.topic || 'по теме урока'}) получено и зачтено! Я уже передал его Игорю на проверку — молодец, что написал(а) задание от руки! 🌟`;
-        const finalOcrText = cleanedOcrForDisplay || fallbackOcrText;
-        rawProg.photoFeedback = finalOcrText;
-        if (lastLs && cleanedOcrForDisplay) {
-          const feedbackPersisted = await persistPhotoHwData(lastLs, actor, largestPhoto.file_id, finalOcrText, { accepted: true });
-          if (!feedbackPersisted) photoPersistenceWarning += '\n\n⚠️ Подробный разбор не удалось повторно записать в карточку урока.';
-          const hasNoErrors = /^none$/i.test(extractedSummaryErr) || /ошибок нет|без ошибок|вс[её]\s+верно|вс[её]\s+правильно/i.test(cleanedOcrForDisplay);
-          if (extractedFixedTraps && !/^none$/i.test(extractedFixedTraps)) {
-            await graduateOldStudentErrorBot(st, extractedFixedTraps).catch(() => {});
-          } else if (hasNoErrors) {
-            await graduateOldStudentErrorBot(st, lastLs?.topic || '').catch(() => {});
-          }
-          if (!hasNoErrors) {
-            const concisePhotoErr = (extractedSummaryErr && !/^none$/i.test(extractedSummaryErr))
-              ? `Фото ДЗ: ${extractedSummaryErr.slice(0, 120)}`
-              : '';
-            if (concisePhotoErr) {
-              try {
-                const errorSaved = await saveHwWarmupErrorsToDossier(st, concisePhotoErr, actor.name, concisePhotoErr);
-                if (!errorSaved) photoPersistenceWarning += '\n\n⚠️ Ошибку из фото не удалось записать в досье.';
-              } catch (memoryError) {
-                console.error('Photo error memory save failed:', memoryError.message);
-                photoPersistenceWarning += '\n\n⚠️ Ошибку из фото не удалось записать в досье.';
-              }
-            }
-          }
-        }
-
-        const submissionStatusText = officiallySubmitted ? 'ДЗ официально закрыто ✅' : 'Фото зачтено, до официальной сдачи ещё есть шаги';
-        const unlockFooter = officiallySubmitted
-          ? `👇 *Порог 75% + фото тетрадки достигнут! ДЗ официально зачтено (🔥 серия: ${newStreak} ДЗ подряд)!*`
-          : `👇 *Фото тетрадки дало +55% (сейчас ${updatedProg.pct}% из 75%)!* Чтобы официально закрыть ДЗ и получить +1 к огоньку 🔥, пройди хотя бы 1 быструю разминку кнопкой ниже (*«🔤 5 слов»*, *«📖 Правило»* или *«📝 Тестик»* — всего 2 минуты, +20%)!`;
-        const studentOcrMsg = `📸 *Фото тетрадки принято и проверено, ${actor.name}!* 🌟\n📊 *Готовность ДЗ: ${updatedProg.pct}%* | 🔥 *Серия ДЗ: ${newStreak}*\n\n🤖 *Разбор твоего письменного ДЗ:*\n${finalOcrText}\n\n${unlockFooter}${photoPersistenceWarning}`;
-        await bot.sendMessage(chatId, studentOcrMsg, {
-          parse_mode: 'Markdown',
-          reply_markup: buildStudentKeyboard(st, lastLs, chatId)
-        }).catch(() => bot.sendMessage(chatId, studentOcrMsg, { reply_markup: buildStudentKeyboard(st, lastLs, chatId) }));
-
-        // Forward student's notebook photo + assigned task + full AI feedback (ОС) to Igor
-        await bot.sendPhoto(ADMIN_CHAT_ID, largestPhoto.file_id, {
-          caption: `📸 *[ПИСЬМЕННОЕ ДЗ ПО ФОТО ЗАЧТЕНО БОТОМ ✅]*\n👤 *Ученик:* ${actor.displayLabel}\n${msg.caption ? '💬 Подпись: ' + msg.caption + '\n' : ''}📊 *Готовность ДЗ:* ${updatedProg.pct}% (${submissionStatusText})\n📌 *Заданное ДЗ:* ${(cleanHw || 'Письменное задание по теме урока').slice(0, 350)}`,
-          parse_mode: 'Markdown'
-        }).catch(() => {
-          bot.sendPhoto(ADMIN_CHAT_ID, largestPhoto.file_id, {
-            caption: `📸 [ПИСЬМЕННОЕ ДЗ ПО ФОТО ЗАЧТЕНО БОТОМ ✅]\n👤 Ученик: ${actor.displayLabel}\n📊 Готовность ДЗ: ${updatedProg.pct}%\n📌 Заданное ДЗ: ${(cleanHw || 'Письменное задание').slice(0, 350)}`
-          }).catch(() => {});
-        });
-
-        const ocrKb = [];
-        const checkedActorCode = actor.tagKey === 'АРИНА' ? 'A' : (actor.tagKey === 'МАТВЕЙ' ? 'M' : 'S');
-        if (lastLs) ocrKb.push([{ text: '✅ Отметить ДЗ проверенным', callback_data: `lesson_hw_checked_actor:${lastLs.id}:${checkedActorCode}` }]);
-        ocrKb.push([{ text: '🎤 Ответить ученику (голосом/текстом)', callback_data: `teacher_reply_st:${st.id}` }]);
-        const teacherOcrCopy = `📨 *Обратная связь (ОС) бота по фото тетрадки (${actor.displayLabel}):*\n📊 *Готовность ДЗ:* ${updatedProg.pct}% (Фото проверено и зачтено ✅)\n${updatedProg.groupBreakdownText ? `👥 *В группе:*\n${updatedProg.groupBreakdownText}\n` : ''}✅ *Сделано:* ${updatedProg.doneList.join(', ')}\n⏳ *Осталось:* ${updatedProg.todoList.join(', ') || 'Ничего'}\n\n🤖 *Текст ОС, отправленный ученику:*\n${finalOcrText}${photoPersistenceWarning}`;
-        await bot.sendMessage(ADMIN_CHAT_ID, teacherOcrCopy, {
-          parse_mode: 'Markdown',
-          reply_markup: { inline_keyboard: ocrKb }
-        }).catch(() => bot.sendMessage(ADMIN_CHAT_ID, teacherOcrCopy, { reply_markup: { inline_keyboard: ocrKb } }));
-        return;
-      } catch (photoErr) {
-        console.error('Photo submission error:', photoErr.message);
-        const fallbackPhotoId = msg.photo?.[msg.photo.length - 1]?.file_id;
-        if (fallbackPhotoId) {
-          await bot.sendPhoto(ADMIN_CHAT_ID, fallbackPhotoId, {
-            caption: `⚠️ [ОШИБКА ОБРАБОТКИ ФОТО — НУЖНА РУЧНАЯ ПРОВЕРКА]\n👤 Ученик: ${actor.displayLabel}\nОшибка: ${String(photoErr.message || photoErr).slice(0, 250)}`
-          }).catch(() => {});
-        }
-        await sendCleanMessage(chatId, `📸 Фото получил, ${actor.name}! При автоматической проверке произошла техническая ошибка, поэтому я ничего не засчитал автоматически и передал фото Игорю для ручной проверки.`, { reply_markup: buildStudentKeyboard(st, null, chatId) }).catch(() => {});
-        return;
-      }
     }
     if (isVoiceSubmission) {
       try {

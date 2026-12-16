@@ -67,8 +67,8 @@ test('Vision outage stores a pending photo without crediting homework',()=>{
   assert.ok(start>0&&end>start);
   const failedVisionBlock=source.slice(start,end);
   assert.match(failedVisionBlock,/\{ accepted: false \}/);
-  assert.match(failedVisionBlock,/lesson_hw_checked_actor:/);
   assert.doesNotMatch(failedVisionBlock,/rawProg\.photoSubmitted\s*=\s*true/);
+  assert.doesNotMatch(failedVisionBlock,/lesson_hw_checked_actor:/);
   assert.match(source,/ФОТО_ОЖИДАЕТ_ПРОВЕРКИ_/);
 });
 test('photo credit requires durable database writes',()=>{
@@ -84,17 +84,29 @@ test('short assigned tutor homework is not treated as school homework',()=>{
   assert.match(source,/\|\| !hasTutorHomework/);
   assert.doesNotMatch(source,/\|\| !cleanHw \|\| cleanHw\.length < 25/);
 });
-test('document uploads wait for manual review instead of auto-crediting homework',()=>{
+test('document uploads autonomously verify images and readable docs without blind credit or manual teacher buttons',()=>{
   const source=fs.readFileSync(path.join(__dirname,'..','bot.js'),'utf8');
   const start=source.indexOf("bot.on('document'");
   const end=source.indexOf("bot.on('photo'",start);
   assert.ok(start>0&&end>start);
   const documentBlock=source.slice(start,end);
+  assert.match(documentBlock,/processAutonomousStudentHomeworkSubmission/);
+  assert.match(documentBlock,/extractTextFromStudentDocumentBuffer/);
   assert.match(documentBlock,/\{ accepted: false \}/);
-  assert.match(documentBlock,/До проверки прогресс не меняю/);
-  assert.match(documentBlock,/lesson_hw_checked_actor:/);
+  assert.match(documentBlock,/до проверки прогресс не меняю/);
+  assert.doesNotMatch(documentBlock,/lesson_hw_checked_actor:/);
   assert.doesNotMatch(documentBlock,/completedSteps\.written\s*=\s*true/);
   assert.doesNotMatch(documentBlock,/markHwTagForActor\([^\n]+['"]СДАНО['"]/);
+});
+test('autonomous homework checker separates tutoring HW from school HW without hijacking neutral "проверь" captions',()=>{
+  const source=fs.readFileSync(path.join(__dirname,'..','bot.js'),'utf8');
+  const fnStart=source.indexOf('function isExplicitSchoolCaptionOrSessionBot');
+  const fnEnd=source.indexOf('async function sendStudentMediaCopyToAdminBot',fnStart);
+  assert.ok(fnStart>0&&fnEnd>fnStart);
+  const captionFn=source.slice(fnStart,fnEnd);
+  assert.doesNotMatch(captionFn,/explicitSchoolRegex\s*=.*проверь/);
+  assert.match(source,/if \(msg\.document\) return;/);
+  assert.match(source,/callGroqCompactFallback\(systemInstruction, messages, disableTools, customTools, isVision\)/);
 });
 test('interactive progress rolls back when database persistence fails',()=>{
   const source=fs.readFileSync(path.join(__dirname,'..','bot.js'),'utf8');
