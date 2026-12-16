@@ -696,6 +696,61 @@ const Gemini = {
   },
 
   _activeKeyIndex: 0,
+  _providerKeysCache: null,
+  _providerKeysLoadedAt: 0,
+  async _getProviderKeys() {
+    if (this._providerKeysCache && (Date.now() - this._providerKeysLoadedAt < 5 * 60 * 1000)) {
+      return this._providerKeysCache;
+    }
+    try {
+      const settings = await DB.getSettings();
+      const k = settings?.context?.ai_provider_keys || {};
+      this._providerKeysCache = {
+        openrouterKey: k.openrouter_key || Config.geminiKey || '',
+        groqKey: k.groq_key || settings?.groq_key || ''
+      };
+      this._providerKeysLoadedAt = Date.now();
+    } catch (_) {
+      this._providerKeysCache = { openrouterKey: Config.geminiKey || '', groqKey: '' };
+    }
+    return this._providerKeysCache;
+  },
+  async _callGroqFallback(systemInstruction, messages, isVision = false) {
+    const { groqKey } = await this._getProviderKeys();
+    if (!groqKey || !groqKey.startsWith('gsk_')) return null;
+    const compactSys = String(systemInstruction || '').slice(0, isVision ? 3200 : 5500);
+    const compactMsgs = (messages || []).slice(isVision ? -2 : -4).map((m, idx, arr) => {
+      if (Array.isArray(m.content)) {
+        const txt = m.content.filter(p => p.type === 'text').map(p => p.text).join('\n').slice(0, 4500);
+        if (isVision && idx === arr.length - 1) {
+          const img = m.content.find(p => p.type === 'image_url' && p.image_url?.url);
+          if (img) return { role: m.role, content: [{ type: 'text', text: txt || 'Проанализируй изображение' }, img] };
+        }
+        return { role: m.role, content: txt || 'Продолжи' };
+      }
+      return { role: m.role, content: String(m.content || '').slice(0, 4500) };
+    });
+    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${groqKey}` },
+      body: JSON.stringify({
+        model: 'qwen/qwen3.8-27b',
+        messages: [
+          { role: 'system', content: `${compactSys}\nОТВЕЧАЙ ЧИСТЫМ ТЕКСТОМ НА РУССКОМ БЕЗ ТЕГОВ <think>.` },
+          ...compactMsgs
+        ],
+        temperature: 0.2,
+        max_tokens: 1800
+      }),
+      signal: AbortSignal.timeout(30000)
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data?.choices?.[0]?.message?.content) {
+      data.choices[0].message.content = data.choices[0].message.content.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    }
+    return data;
+  },
   _getAllKeys() {
     const primary = Config.geminiKey;
     const backups = Array.isArray(window.ENV_CONFIG?.backupKeys) ? window.ENV_CONFIG.backupKeys : [];
@@ -729,9 +784,9 @@ const Gemini = {
     const deadModels = ['baidu/ernie-5.5-flash-preview:free', 'cohere/north-mini-code:free', 'dots-studio/dots-3-note-preview:free', 'recursive/flint-v1.0:free', 'google/gemma-3-27b-it:free', 'qwen/qwen3-235b-a22b:free', 'gpt-4o'];
     const primaryModel = deadModels.includes(configuredModel) ? 'nvidia/nemotron-3-ultra-550b-a55b:free' : configuredModel;
     const FALLBACK_MODELS = Array.from(new Set([
+      'nvidia/nemotron-3.5-super-vl:free',
       primaryModel,
       'nvidia/nemotron-3-ultra-550b-a55b:free',
-      'nvidia/nemotron-3.5-super-vl:free',
       'openrouter/free'
     ]));
     const model = FALLBACK_MODELS[Math.min(retryCount, FALLBACK_MODELS.length - 1)];
@@ -764,9 +819,11 @@ const Gemini = {
           max_tokens: 4096,
           ...(apiUrl.includes('openrouter') ? { reasoning: { effort: 'low' } } : {})
         }),
-        signal: AbortSignal.timeout(35000)
+        signal: AbortSignal.timeout(25000)
       });
     } catch (netErr) {
+      const groqData = await this._callGroqFallback(systemInstruction, sanitizedMessages, false).catch(() => null);
+      if (groqData) return groqData;
       if (retryCount < FALLBACK_MODELS.length - 1) {
         console.warn(`AI network/timeout error on ${model}, switching to fallback #${retryCount + 1}...`);
         return this._callAPI(apiUrl, apiKey, model, systemInstruction, messages, disableTools, retryCount + 1);
@@ -798,12 +855,15 @@ const Gemini = {
         }
       }
 
-      // Fallback chain across models on 404/429/5xx
-      if ((res.status === 429 || res.status === 404 || res.status >= 500 || res.status === 400) && retryCount < FALLBACK_MODELS.length - 1) {
+      // Fallback chain across models on 404/429/422/5xx
+      if ((res.status === 429 || res.status === 404 || res.status === 422 || res.status >= 500 || res.status === 400) && retryCount < FALLBACK_MODELS.length - 1) {
         console.warn(`AI API status ${res.status} on ${model}. Switching to fallback model #${retryCount + 1}...`);
-        await new Promise(r => setTimeout(r, 800));
+        await new Promise(r => setTimeout(r, 600));
         return this._callAPI(apiUrl, apiKey, model, systemInstruction, messages, disableTools, retryCount + 1);
       }
+
+      const groqData = await this._callGroqFallback(systemInstruction, sanitizedMessages, false).catch(() => null);
+      if (groqData) return groqData;
       
       throw new Error(errMsg);
     }
@@ -1439,6 +1499,17 @@ ${studentInfo}
         lastErr = err;
       }
     }
+    // Резерв Groq Vision (qwen/qwen3.8-27b), если все OpenRouter Vision-модели временно перегружены
+    try {
+      const groqVis = await this._callGroqFallback('Верни строго валидный JSON.', [{ role: 'user', content: [{ type: 'text', text: systemPrompt }, { type: 'image_url', image_url: { url: imageUrl } }] }], true);
+      let content = groqVis?.choices?.[0]?.message?.content?.trim() || '';
+      if (content) {
+        if (content.startsWith('```')) content = content.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+        const fb = content.indexOf('{');
+        const lb = content.lastIndexOf('}');
+        if (fb !== -1 && lb !== -1) return JSON.parse(content.slice(fb, lb + 1));
+      }
+    } catch (_) {}
     throw new Error(lastErr?.message || 'Не удалось распознать изображение через Vision API');
   },
 
@@ -1528,7 +1599,8 @@ ${studentInfo}
 
   async transcribeAudio(audioBlob) {
     const settings = await DB.getSettings();
-    const apiKey = settings?.groq_key || settings?.api_key || Config.geminiKey;
+    const providerKeys = await this._getProviderKeys();
+    const apiKey = providerKeys?.groqKey || settings?.context?.ai_provider_keys?.groq_key || settings?.groq_key || settings?.api_key || Config.geminiKey;
     const apiUrl = 'https://api.groq.com/openai/v1/audio/transcriptions';
 
     if (!apiKey) throw new Error('API ключ не настроен. Перейдите в настройки.');

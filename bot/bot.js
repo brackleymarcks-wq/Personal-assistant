@@ -106,11 +106,11 @@ function sanitizeAIErrorForUser(err) {
 }
 const deadBotModels = ['gpt-4o', 'baidu/ernie-5.5-flash-preview:free', 'google/gemma-3-27b-it:free', 'cohere/north-mini-code:free', 'dots-studio/dots-3-note-preview:free', 'recursive/flint-v1.0:free', 'qwen/qwen3-235b-a22b:free'];
 const AI_MODEL = (useOpenRouterOverride || deadBotModels.includes(process.env.AI_MODEL))
-  ? 'nvidia/nemotron-3-ultra-550b-a55b:free'
+  ? 'nvidia/nemotron-3.5-super-vl:free'
   : process.env.AI_MODEL;
 const FALLBACK_MODELS = [
-  'nvidia/nemotron-3-ultra-550b-a55b:free',
   'nvidia/nemotron-3.5-super-vl:free',
+  'nvidia/nemotron-3-ultra-550b-a55b:free',
   'google/gemma-4-31b-it:free',
   'openrouter/free'
 ];
@@ -499,7 +499,7 @@ async function getTutoringOperationalSnapshot() {
         when: new Date(l.date).toLocaleString('ru-RU', { timeZone: 'Europe/Minsk', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
       }));
 
-    // 2. Сданные ДЗ, ожидающие проверки учителем
+    // 2. Сданные ДЗ (автоматически проверенные ботом)
     const awaitingCheck = [];
     for (const [sid, l] of latestConductedBySt.entries()) {
       const hw = hwById.get(l.id) || '';
@@ -594,14 +594,14 @@ async function generateSmartPlanAdvice() {
 - Задачи на неделю: ${upcoming.length ? upcoming.map(fmtT).join('; ') : 'нет'}
 - Репетиторство (операционка):
   * Уроки без готовой темы/презентации: ${tutSnap.unreadyLessons.length ? tutSnap.unreadyLessons.map(u => `${u.student} (${u.when})`).join(', ') : 'все готовы'}
-  * Сданные ДЗ ждут проверки: ${tutSnap.awaitingCheck.length ? tutSnap.awaitingCheck.map(a => `${a.student} (${a.topic})`).join(', ') : 'нет'}
+  * ДЗ сданы и уже автопроверены ботом: ${tutSnap.awaitingCheck.length ? tutSnap.awaitingCheck.map(a => `${a.student} (${a.topic})`).join(', ') : 'нет'}
   * Долги по оплате: ${tutSnap.unpaidCount} ур. на ${tutSnap.totalDebtByn} BYN
 ${tutSnap.studentsSummary ? `\nСВОДКА ПО УЧЕНИКАМ:\n${tutSnap.studentsSummary}` : ''}
 
 Дай Игорю чёткий, живой, конкретный план-подсказку:
 1) 🎯 Главный фокус на ближайшие 2 часа (от чего отталкиваться прямо сейчас с учётом времени до встреч/уроков);
 2) 🔴 Что важно сделать сегодня в первую очередь vs ⚪ что второстепенное можно перенести;
-3) 🎓 Что сделать по английскому (какие уроки подготовить заранее, чьи ДЗ проверить, напомнить ли об оплате).
+3) 🎓 Что сделать по английскому (какие уроки подготовить заранее, кому напомнить о несданном ДЗ или об оплате — ручная проверка фото ДЗ от Игоря НЕ требуется, бот проверяет их сам).
 Коротко, по делу, без звёздочек **!`;
 
   try {
@@ -611,7 +611,7 @@ ${tutSnap.studentsSummary ? `\nСВОДКА ПО УЧЕНИКАМ:\n${tutSnap.st
     if (todayEvents.length) lines.push(`📅 Сегодня встречи/уроки: ${todayEvents.map(fmtE).join(', ')}`);
     if (todayTasks.length) lines.push(`🎯 Задачи сегодня (${todayTasks.length}): ${todayTasks.slice(0, 3).map(t => t.title).join(', ')}`);
     if (tutSnap.unreadyLessons.length) lines.push(`🎓 Подготовь тему/презентацию к: ${tutSnap.unreadyLessons.map(u => `${u.student} (${u.when})`).join(', ')}`);
-    if (tutSnap.awaitingCheck.length) lines.push(`📬 Проверь сданные ДЗ: ${tutSnap.awaitingCheck.map(a => a.student).join(', ')}`);
+    if (tutSnap.awaitingCheck.length) lines.push(`✅ Сдали ДЗ (автопроверено ботом): ${tutSnap.awaitingCheck.map(a => a.student).join(', ')}`);
     if (tutSnap.unpaidCount > 0) lines.push(`💳 Неоплаченных уроков: ${tutSnap.unpaidCount} (${tutSnap.totalDebtByn} BYN)`);
     return lines.join('\n');
   }
@@ -6493,7 +6493,7 @@ async function askAI(userMessage, context = '', imageUrl = null, disableTools = 
           `\n⚠️ СТРОГОЕ ПРАВИЛО: НИКОГДА не выдумывай встречи, уроки или задачи, которых НЕТ в списках выше! Называй только реальные даты, время по Минску и точные данные из базы! Если нужны подробности по конкретному ученику и всем его урокам — вызывай get_student_memory. На любой свободный вопрос Игоря (работа, английский, аналитика, тексты, идеи, жизнь) отвечай умно, точно и по делу!`;
       } catch (_) {}
     }
-    const advisorHint = '\n\nПРАВИЛО ПРОАКТИВНОГО АССИСТЕНТА: Если Игорь спрашивает о делах, встречах, планах на день/неделю или с чего начать — опирайся на реальные списки выше (и при необходимости вызывай get_tasks / get_events), раздели задачи на важные и второстепенные и дай чёткий совет.\nПРАВИЛО НАПОМИНАНИЙ vs ЗАДАЧ: Если Игорь просит «напомни / поставь напоминание / не забыть ...» (например: «поставь напоминание купить книгу», «напомни позвонить в 18:00») — ВСЕГДА создавай именно НАПОМИНАНИЕ в Календарь через `create_event` (сфера Личное, длительность 30 мин), а НЕ задачу в `create_task`! Если время не указано — ставь на сегодня через 1–2 часа (или на завтра в 10:00, если уже вечер) и чётко напиши, во сколько придёт напоминание.';
+    const advisorHint = '\n\nПРАВИЛО ПРОАКТИВНОГО АССИСТЕНТА: Если Игорь спрашивает о делах, встречах, планах на день/неделю или с чего начать — опирайся на реальные списки выше (и при необходимости вызывай get_tasks / get_events), раздели задачи на важные и второстепенные и дай чёткий совет.\nПРАВИЛО НАПОМИНАНИЙ vs ЗАДАЧ: Если Игорь просит «напомни / поставь напоминание / не забыть ...» (например: «поставь напоминание купить книгу», «напомни позвонить в 18:00») — ВСЕГДА создавай именно НАПОМИНАНИЕ в Календарь через `create_event` (сфера Личное, длительность 30 мин), а НЕ задачу в `create_task`! Если время не указано — ставь на сегодня через 1–2 часа (или на завтра в 10:00, если уже вечер) и чётко напиши, во сколько придёт напоминание.\nТВОИ РЕАЛЬНЫЕ ВОЗМОЖНОСТИ В РЕПЕТИТОРСТВЕ (НИКОГДА не отрицай их!): Ты сам автономно работаешь в Telegram-чатах всех учеников и их родителей. Когда ученик присылает в свой чат с тобой фото тетрадки, несжатое изображение или документ (.docx/.pptx/.txt/текстовый .pdf), ты САМ через Vision ИИ читаешь почерк/текст, отличаешь наше репетиторское ДЗ от школьного ДЗ и от случайных картинок, разбираешь ошибки, даёшь подробную обратную связь, обновляешь ошибки в досье и засчитываешь +55% за письменную работу (и закрываешь ДЗ + начисляешь +1 🔥 к стрику при ≥75% без ручного участия Игоря). Если ученик присылает ШКОЛЬНОЕ ДЗ (фото учебника/тетради или текст), ты САМ проверяешь его, объясняешь правило по классу ученика и помогаешь решить, но НЕ засчитываешь его вместо нашего репетиторского ДЗ. Игорю ты присылаешь только информационные копии проверок.';
     systemInstruction = `${SYSTEM_PROMPT}\n\n${USER_CONTEXT}\n\nТЕКУЩЕЕ ВРЕМЯ МИНСК (GMT+3): ${timeStr}${calendarContext}${liveScheduleSnapshot}${advisorHint}${extraCtx}${context ? '\n\n' + context : ''}`;
   }
 
@@ -11946,7 +11946,7 @@ async function sendTaskPulseReminder(headerTitle = '⏰ *Пульс задач: 
         text += `• ⚠️ Подготовить тему/презу: ${tutSnap.unreadyLessons.map(u => `${u.student} (${u.when})`).join(', ')}\n`;
       }
       if (tutSnap.awaitingCheck.length > 0) {
-        text += `• 📬 Ждут проверки ДЗ: ${tutSnap.awaitingCheck.map(a => `${a.student}`).join(', ')}\n`;
+        text += `• ✅ Сдали ДЗ (автопроверено ботом): ${tutSnap.awaitingCheck.map(a => `${a.student}`).join(', ')}\n`;
       }
       if (tutSnap.unpaidCount > 0) {
         text += `• 💳 Неоплаченных уроков: *${tutSnap.unpaidCount}* (*${tutSnap.totalDebtByn} BYN*)\n`;
