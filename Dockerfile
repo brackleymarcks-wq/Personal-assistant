@@ -11,6 +11,7 @@ COPY SYSTEM_PROMPT.md CONTEXT.md ./
 
 # Copy bot source code
 COPY bot/bot.js ./bot/
+COPY bot/lib/ ./bot/lib/
 
 # Run the bot
 WORKDIR /app/bot
