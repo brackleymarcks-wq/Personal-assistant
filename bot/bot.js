@@ -42,38 +42,63 @@ const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 let CHAT_ID = process.env.TELEGRAM_CHAT_ID || '521675050';
 const SUPABASE_URL = (process.env.SUPABASE_URL && !process.env.SUPABASE_URL.includes('spvnpwirojnrpgwrsch')) ? process.env.SUPABASE_URL : 'https://xpvnpeivrojnrpgwrezh.supabase.co';
 const SUPABASE_KEY = process.env.SUPABASE_KEY || 'sb_publishable_72JuYzuHM67bNaiDcFrUTg_57MJstwC';
-const GROQ_API_KEY = process.env.GROQ_API_KEY;
+const GROQ_API_KEY = process.env.GROQ_API_KEY || '';
 const GROQ_MODEL = process.env.GROQ_MODEL || 'qwen/qwen3.8-27b';
+let dynamicGroqKey = GROQ_API_KEY;
 
 const useOpenRouterOverride = !process.env.AI_API_URL || process.env.AI_API_URL.includes('azure.com') || process.env.AI_API_URL.includes('groq.com');
 const AI_API_URL = useOpenRouterOverride ? 'https://openrouter.ai/api/v1/chat/completions' : process.env.AI_API_URL;
 
-// Строго фильтруем только валидные ключи OpenRouter (sk-or-v1-...), чтобы старый ключ Groq (gsk_...) из переменных окружения Amvera никогда не вызывал 401 Missing Authentication header!
-const ALL_AI_KEYS = Array.from(new Set([
+// Строго фильтруем только валидные ключи OpenRouter (sk-or-v1-...), чтобы старый ключ Groq (gsk_...)
+// или устаревший env-ключ в Amvera не ломали ответы: актуальные ключи подтягиваются также из Supabase settings.context.ai_provider_keys!
+const deadAIKeys = new Set();
+let ALL_AI_KEYS = Array.from(new Set([
   process.env.OPENROUTER_API_KEY,
   process.env.AI_API_KEY,
   ...(process.env.OPENROUTER_BACKUP_KEYS || '').split(',').map(s => s.trim())
 ].filter(k => k && typeof k === 'string' && k.trim().startsWith('sk-or-v1-'))));
 
-if (ALL_AI_KEYS.length === 0) {
-  console.warn('⚠️ В .env нет валидных ключей OpenRouter (sk-or-v1-...) в OPENROUTER_API_KEY / AI_API_KEY / OPENROUTER_BACKUP_KEYS — AI-функции будут недоступны!');
-}
-
 let currentKeyIndex = 0;
+let _aiKeysSyncedOnce = false;
+let _aiKeysSyncPromise = null;
 
 function getActiveAIKey() {
-  return ALL_AI_KEYS[currentKeyIndex % ALL_AI_KEYS.length];
+  const valid = ALL_AI_KEYS.filter(k => k && !deadAIKeys.has(k));
+  if (valid.length === 0) return '';
+  return valid[currentKeyIndex % valid.length];
 }
 
-const AI_API_KEY = ALL_AI_KEYS[0];
+function getActiveGroqKey() {
+  const k = (dynamicGroqKey || GROQ_API_KEY || '').trim();
+  return k.startsWith('gsk_') ? k : '';
+}
+
+function hasAnyAIProvider() {
+  return Boolean(getActiveAIKey() || getActiveGroqKey());
+}
+
+const AI_API_KEY = ALL_AI_KEYS[0] || '';
 
 function rotateAIKey() {
-  if (ALL_AI_KEYS.length > 1) {
-    currentKeyIndex = (currentKeyIndex + 1) % ALL_AI_KEYS.length;
-    console.warn(`[AI Key Rotation] Switched bot to AI key #${currentKeyIndex + 1} (${ALL_AI_KEYS[currentKeyIndex].slice(0, 14)}...)`);
-    return ALL_AI_KEYS[currentKeyIndex];
+  const valid = ALL_AI_KEYS.filter(k => k && !deadAIKeys.has(k));
+  if (valid.length > 1) {
+    currentKeyIndex = (currentKeyIndex + 1) % valid.length;
+    console.warn(`[AI Key Rotation] Switched bot to AI key #${currentKeyIndex + 1} (${valid[currentKeyIndex].slice(0, 14)}...)`);
+    return valid[currentKeyIndex];
   }
-  return null;
+  return valid[0] || null;
+}
+
+function stripReasoningTags(text) {
+  if (!text) return '';
+  return String(text).replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+}
+
+function sanitizeAIErrorForUser(err) {
+  const msg = String(err?.message || err || '');
+  if (msg.startsWith('🛑 Лимит запросов') || msg.startsWith('⚠️')) return msg;
+  console.error('[Sanitized AI Error]:', msg.slice(0, 500));
+  return '⚠️ ИИ-сервис сейчас временно перегружен. Попробуй повторить запрос через 20–30 секунд!';
 }
 const deadBotModels = ['gpt-4o', 'baidu/ernie-5.5-flash-preview:free', 'google/gemma-3-27b-it:free', 'cohere/north-mini-code:free', 'dots-studio/dots-3-note-preview:free', 'recursive/flint-v1.0:free', 'qwen/qwen3-235b-a22b:free'];
 const AI_MODEL = (useOpenRouterOverride || deadBotModels.includes(process.env.AI_MODEL))
@@ -100,6 +125,81 @@ if (!AI_API_KEY) { console.warn('⚠️ AI_API_KEY не задан. Бот не 
 
 // ---- Init ----
 const db = createClient(SUPABASE_URL, SUPABASE_KEY);
+
+async function syncAIKeysFromSupabase(force = false) {
+  if (_aiKeysSyncedOnce && !force) return;
+  if (_aiKeysSyncPromise && !force) return _aiKeysSyncPromise;
+  _aiKeysSyncPromise = (async () => {
+    try {
+      const { data: sRow } = await db.from('settings').select('context').limit(1).maybeSingle();
+      const pKeys = sRow?.context?.ai_provider_keys || {};
+      const dbOrKey = typeof pKeys.openrouter_key === 'string' ? pKeys.openrouter_key.trim() : '';
+      const dbGroqKey = typeof pKeys.groq_key === 'string' ? pKeys.groq_key.trim() : '';
+      if (dbOrKey && dbOrKey.startsWith('sk-or-v1-') && !deadAIKeys.has(dbOrKey)) {
+        // Ключ из Supabase ставим ПЕРВЫМ, чтобы он перекрывал устаревший env-ключ в панели Amvera
+        ALL_AI_KEYS = Array.from(new Set([dbOrKey, ...ALL_AI_KEYS.filter(k => !deadAIKeys.has(k))]));
+        currentKeyIndex = 0;
+      }
+      if (dbGroqKey && dbGroqKey.startsWith('gsk_')) {
+        dynamicGroqKey = dbGroqKey;
+      }
+      _aiKeysSyncedOnce = true;
+    } catch (e) {
+      console.warn('[AI Key Sync] Не удалось прочитать ключи из Supabase:', e.message);
+    } finally {
+      _aiKeysSyncPromise = null;
+    }
+  })();
+  return _aiKeysSyncPromise;
+}
+
+async function ensureAIKeysLoaded() {
+  if (!_aiKeysSyncedOnce) {
+    await syncAIKeysFromSupabase(false);
+  }
+}
+
+async function quarantineAIKey(badKey, reason = '') {
+  if (badKey) {
+    deadAIKeys.add(badKey);
+    console.warn(`🚫 [AI Key Quarantine] Ключ ${badKey.slice(0, 13)}... отключён (${reason}).`);
+  }
+  currentKeyIndex = 0;
+  await syncAIKeysFromSupabase(true);
+  return getActiveAIKey();
+}
+
+async function verifyAIProvidersOnStartup() {
+  try {
+    await syncAIKeysFromSupabase(true);
+    const candidates = [...ALL_AI_KEYS];
+    for (const key of candidates) {
+      if (!key || deadAIKeys.has(key)) continue;
+      try {
+        const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+          method: 'POST',
+          headers: { 'Authorization': `Bearer ${key}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: 'openrouter/free', messages: [{ role: 'user', content: 'OK' }], max_tokens: 5 }),
+          signal: AbortSignal.timeout(10000)
+        });
+        if (r.status === 401 || r.status === 403) {
+          deadAIKeys.add(key);
+          console.warn(`🚫 [Startup AI Check] Устаревший ключ OpenRouter ${key.slice(0, 13)}... отфильтрован (HTTP ${r.status}).`);
+        } else {
+          console.log(`✅ [Startup AI Check] OpenRouter ключ активен (${key.slice(0, 13)}...${key.slice(-5)}, HTTP ${r.status}).`);
+          break;
+        }
+      } catch (_) {}
+    }
+    const gKey = getActiveGroqKey();
+    if (gKey) {
+      console.log(`✅ [Startup AI Check] Резервный провайдер Groq готов (${GROQ_MODEL}).`);
+    }
+  } catch (e) {
+    console.warn('[Startup AI Check] Ошибка проверки провайдеров:', e.message);
+  }
+}
+setTimeout(() => { verifyAIProvidersOnStartup(); }, 1800);
 
 // Migration for task/event/note areas
 async function migrateNullAreas() {
@@ -5424,33 +5524,70 @@ async function executeFunctionCall(name, args) {
         return { success: true, lesson, message: `Урок с ${st.name} успешно добавлен!` + (args.paid && st.price > 0 ? (wasAlreadyPaid ? ' Урок уже был оплачен ранее — доход не задвоен.' : ` Записан доход ${st.price} BYN.`) : '') + (args.student_errors ? `\n⚠️ В досье ученика записана ошибка: ${args.student_errors}` : '') + autoSentNote + `\n\n${followUpMsg}` };
       }
       case 'generate_lesson_plan': {
+        await ensureAIKeysLoaded();
         const modelsToTry = Array.from(new Set([AI_MODEL, ...FALLBACK_MODELS]));
         for (let mIdx = 0; mIdx < modelsToTry.length; mIdx++) {
           const curModel = modelsToTry[mIdx];
+          const activeKey = getActiveAIKey();
+          if (!activeKey) break;
           try {
             const response = await fetch(AI_API_URL, {
               method: 'POST',
-              headers: { 'Authorization': `Bearer ${getActiveAIKey()}`, 'Content-Type': 'application/json' },
+              headers: { 'Authorization': `Bearer ${activeKey}`, 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 model: curModel,
                 messages: [
                   { role: 'system', content: 'Ты опытный и креативный преподаватель английского. Помоги составить учебный материал, план урока или вопросы по запросу.' },
                   { role: 'user', content: args.prompt }
                 ],
-                max_tokens: 3000
+                max_tokens: 3000,
+                ...(isOpenRouter ? { reasoning: { effort: 'low' } } : {})
               }),
               signal: AbortSignal.timeout(30000)
             });
-            const json = await response.json();
-            const content = json.choices?.[0]?.message?.content;
-            if (content && String(content).trim().length > 0) {
-              return { success: true, generated_plan: String(content).trim(), message: 'План сгенерирован успешно.' };
+            const json = await response.json().catch(() => ({}));
+            const content = stripReasoningTags(json.choices?.[0]?.message?.content);
+            if (content && content.length > 0) {
+              return { success: true, generated_plan: content, message: 'План сгенерирован успешно.' };
+            }
+            if (response.status === 401 || response.status === 403 || /User not found/i.test(json.error?.message || '')) {
+              const replacementKey = await quarantineAIKey(activeKey, `HTTP ${response.status}`);
+              if (replacementKey) mIdx = -1;
+              continue;
             }
             if (response.status === 429 || (json.error?.message && (json.error.message.includes('Rate limit') || json.error.message.includes('free-models-per-day')))) {
               rotateAIKey();
             }
           } catch (e) {
             console.error(`generate_lesson_plan error on ${curModel}:`, e.message);
+          }
+        }
+        // Компактный резерв через Groq (<8000 TPM) при отказе OpenRouter
+        const gKey = getActiveGroqKey();
+        if (gKey) {
+          try {
+            const compactPrompt = String(args.prompt || '').slice(0, 11000);
+            const gRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+              method: 'POST',
+              headers: { 'Authorization': `Bearer ${gKey}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                model: GROQ_MODEL,
+                messages: [
+                  { role: 'system', content: 'Ты опытный преподаватель английского языка. Точно выполни инструкцию пользователя.' },
+                  { role: 'user', content: compactPrompt }
+                ],
+                temperature: 0.2,
+                max_tokens: 1400
+              }),
+              signal: AbortSignal.timeout(25000)
+            });
+            const gJson = await gRes.json().catch(() => ({}));
+            const gContent = stripReasoningTags(gJson.choices?.[0]?.message?.content);
+            if (gContent && gContent.length > 0) {
+              return { success: true, generated_plan: gContent, message: 'План сгенерирован через резервный провайдер.' };
+            }
+          } catch (ge) {
+            console.warn('generate_lesson_plan Groq fallback error:', ge.message);
           }
         }
         return {
@@ -5891,8 +6028,112 @@ async function executeFunctionCall(name, args) {
   }
 }
 
+function selectFocusedTools(userMessage = '', allowedTools = null) {
+  if (allowedTools && allowedTools.length > 0) {
+    return TOOLS.filter(t => allowedTools.includes(t.function.name));
+  }
+  const q = String(userMessage || '').toLowerCase();
+  const names = new Set([
+    'get_todays_schedule',
+    'get_tasks',
+    'get_events',
+    'create_event',
+    'create_task',
+    'get_student_memory'
+  ]);
+
+  if (/урок|дз|домаш|ученик|учениц|соня|соне|сони|курочкин|коршук|нелл|коцуб|арин|матве|воронин|репетитор|оплат|долг|отчет|отчёт|родител|слов|правил|англ|perplexity|стрик|тетрад|карточ/i.test(q)) {
+    ['schedule_lesson', 'add_lesson', 'send_homework_to_student', 'get_student_memory', 'import_perplexity_lesson', 'generate_lesson_plan', 'mark_lesson_paid', 'get_tutoring_debt', 'update_lesson', 'update_student_dossier', 'send_parent_report'].forEach(n => names.add(n));
+  }
+  if (/задач|план|дел|сегодн|завтр|недел|входящ|инбокс|проект|цел|перенес|выполн|готов|напомн|встреч|вожден|календар|распис|утро|вечер/i.test(q)) {
+    ['process_brain_dump', 'create_tasks', 'create_task', 'get_tasks', 'update_task_status', 'update_task', 'reschedule_tasks', 'get_inbox', 'add_to_inbox', 'get_projects', 'create_project', 'get_goals', 'create_goal', 'create_event', 'get_events'].forEach(n => names.add(n));
+  }
+  if (/финанс|деньг|доход|расход|трат|кошел|баланс|карт|налич|byn|рубл|зарплат|купил|потрат/i.test(q)) {
+    ['create_transaction', 'analyze_finances', 'get_tutoring_debt', 'mark_lesson_paid'].forEach(n => names.add(n));
+  }
+  if (/заметк|дневник|база знан|знани|привыч|здоров|помодоро|фокус|http|ссылк|канал|пост|контекст|запомн/i.test(q)) {
+    ['create_note', 'search_knowledge_base', 'save_link_to_knowledge_base', 'generate_channel_post', 'get_habits', 'log_habit', 'start_deep_work', 'update_context'].forEach(n => names.add(n));
+  }
+
+  return TOOLS.filter(t => names.has(t.function.name));
+}
+
+function buildCompactSystemPromptForGroq(fullSystemInstruction = '', maxChars = 6200) {
+  const sys = String(fullSystemInstruction || '');
+  if (sys.length <= maxChars) return sys;
+  // Сохраняем самое важное: шапку роли (первые 1400 символов) + живой оперативный срез с реальным временем, встречами, задачами и учениками!
+  const timeIdx = sys.indexOf('ТЕКУЩЕЕ ВРЕМЯ МИНСК');
+  if (timeIdx !== -1) {
+    const roleHeader = sys.slice(0, 1400).trim();
+    const liveTail = sys.slice(timeIdx).trim();
+    const combined = `${roleHeader}\n\n${liveTail}`;
+    return combined.length <= maxChars ? combined : combined.slice(0, maxChars);
+  }
+  return sys.slice(0, maxChars);
+}
+
+async function callGroqCompactFallback(systemInstruction, messages, disableTools = false, customTools = null) {
+  const gKey = getActiveGroqKey();
+  if (!gKey) throw new Error('Резервный ключ Groq не настроен.');
+
+  const compactSystem = buildCompactSystemPromptForGroq(systemInstruction, 6000);
+  const compactMessages = (messages || []).slice(-4).map(m => {
+    if (typeof m.content === 'string') {
+      return { ...m, content: m.content.slice(0, 2200) };
+    }
+    if (Array.isArray(m.content)) {
+      const textOnly = m.content.filter(p => p.type === 'text').map(p => p.text).join('\n').slice(0, 2200);
+      return { role: m.role, content: textOnly || 'Запрос' };
+    }
+    return m;
+  });
+
+  const groqTools = (!disableTools && Array.isArray(customTools) && customTools.length > 0)
+    ? customTools.slice(0, 8)
+    : undefined;
+
+  const sendToGroq = async (useTools) => {
+    return fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${gKey}`
+      },
+      body: JSON.stringify({
+        model: GROQ_MODEL,
+        messages: [
+          { role: 'system', content: useTools ? compactSystem : `${compactSystem}\nОТВЕЧАЙ ТОЛЬКО ЧИСТЫМ ТЕКСТОМ НА РУССКОМ БЕЗ ВЫЗОВА ФУНКЦИЙ.` },
+          ...compactMessages
+        ],
+        ...(useTools && groqTools ? { tools: groqTools, tool_choice: 'auto' } : {}),
+        temperature: 0.15,
+        max_tokens: useTools ? 1100 : 950
+      }),
+      signal: AbortSignal.timeout(25000)
+    });
+  };
+
+  let gRes = await sendToGroq(Boolean(groqTools));
+  if (!gRes.ok && groqTools) {
+    const errTxt = await gRes.text().catch(() => '');
+    console.warn(`[Groq Fallback] Tool call mode status ${gRes.status} (${errTxt.slice(0, 120)}). Retrying text-only compact mode...`);
+    gRes = await sendToGroq(false);
+  }
+  if (!gRes.ok) {
+    const finalErr = await gRes.text().catch(() => '');
+    console.error(`[Groq Fallback Failed] HTTP ${gRes.status}:`, finalErr.slice(0, 250));
+    throw new Error('⚠️ ИИ-сервис временно перегружен. Попробуй повторить запрос через 30 секунд!');
+  }
+  const gJson = await gRes.json();
+  if (gJson?.choices?.[0]?.message?.content) {
+    gJson.choices[0].message.content = stripReasoningTags(gJson.choices[0].message.content);
+  }
+  return gJson;
+}
+
 async function askAI(userMessage, context = '', imageUrl = null, disableTools = false, disableHistory = false, allowedTools = null, minimalSystem = false) {
-  if (!AI_API_KEY) return 'API ключ для нейросети не настроен (AI_API_KEY).';
+  await ensureAIKeysLoaded();
+  if (!hasAnyAIProvider()) return '⚠️ API ключ для нейросети не настроен.';
 
   const settings = await getSettings();
   const now = new Date();
@@ -5985,25 +6226,28 @@ async function askAI(userMessage, context = '', imageUrl = null, disableTools = 
     messages.push({ role: 'user', content: userMessage });
   }
 
-  let activeTools = TOOLS;
-  if (allowedTools && allowedTools.length > 0) {
-    activeTools = TOOLS.filter(t => allowedTools.includes(t.function.name));
-  }
+  let activeTools = selectFocusedTools(userMessage, allowedTools);
 
   // Сразу отправляем статус "Печатает...", чтобы не казалось, что бот завис
   bot.sendChatAction(CHAT_ID, 'typing').catch(() => {});
 
   let overrideModel = null;
-  // Убрал жесткую привязку к openrouter/free для чеков, так как теперь мы используем gpt-4o, 
-  // у которой нет проблем с лимитом токенов.
 
-  let response = await callAPI(systemInstruction, messages, 0, !!imageUrl, overrideModel, disableTools, activeTools);
+  let response;
+  try {
+    response = await callAPI(systemInstruction, messages, 0, !!imageUrl, overrideModel, disableTools, activeTools);
+  } catch (apiErr) {
+    return sanitizeAIErrorForUser(apiErr);
+  }
   let maxIter = 5;
 
   while (maxIter-- > 0) {
     const choice = response.choices?.[0];
     if (!choice) break;
     const message = choice.message;
+    if (message?.content) {
+      message.content = stripReasoningTags(message.content);
+    }
 
     if ((!message.tool_calls || message.tool_calls.length === 0) && message.content && message.content.includes('<function=')) {
       const toolCalls = [];
@@ -6077,14 +6321,25 @@ async function askAI(userMessage, context = '', imageUrl = null, disableTools = 
         } catch(err) {}
         return 'Готово! ✅';
       }
-      throw e;
+      return sanitizeAIErrorForUser(e);
     }
   }
 
-  return response.choices?.[0]?.message?.content || 'Не удалось получить ответ';
+  return stripReasoningTags(response.choices?.[0]?.message?.content) || 'Не удалось получить ответ';
 }
 
 async function callAPI(systemInstruction, messages, retryCount = 0, isVision = false, forceModel = null, disableTools = false, customTools = null) {
+  await ensureAIKeysLoaded();
+  const activeKey = getActiveAIKey();
+  // Если все ключи OpenRouter недоступны (например, устаревший ключ), сразу переключаемся на компактный Groq без ошибок 401!
+  if (!activeKey) {
+    if (!isVision && getActiveGroqKey()) {
+      console.warn('[AI Router] Нет активного ключа OpenRouter — отвечаю через компактный резерв Groq.');
+      return callGroqCompactFallback(systemInstruction, messages, disableTools, customTools);
+    }
+    throw new Error('⚠️ Ключ ИИ-провайдера временно недоступен.');
+  }
+
   const activeChain = isVision ? VISION_FALLBACK_MODELS : FALLBACK_MODELS;
   let modelToUse = forceModel || AI_MODEL;
   if (isVision && !forceModel) {
@@ -6093,112 +6348,105 @@ async function callAPI(systemInstruction, messages, retryCount = 0, isVision = f
     else if (AI_API_URL.includes('openrouter')) modelToUse = VISION_FALLBACK_MODELS[0];
   }
 
-  const res = await fetch(AI_API_URL, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${getActiveAIKey()}`
-    },
-    body: JSON.stringify({
-      model: modelToUse,
-      messages: [
-        { role: 'system', content: systemInstruction },
-        ...messages
-      ],
-      tools: disableTools ? undefined : (customTools || TOOLS),
-      tool_choice: disableTools ? undefined : 'auto',
-      temperature: 0.1,
-      max_tokens: 4096,
-      ...(isOpenRouter ? { reasoning: { effort: 'low' } } : {})
-    })
-  });
+  let res;
+  try {
+    res = await fetch(AI_API_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${activeKey}`
+      },
+      body: JSON.stringify({
+        model: modelToUse,
+        messages: [
+          { role: 'system', content: systemInstruction },
+          ...messages
+        ],
+        tools: disableTools ? undefined : (customTools || TOOLS),
+        tool_choice: disableTools ? undefined : 'auto',
+        temperature: 0.1,
+        max_tokens: 4096,
+        ...(isOpenRouter ? { reasoning: { effort: 'low' } } : {})
+      }),
+      signal: AbortSignal.timeout(40000)
+    });
+  } catch (netErr) {
+    console.warn(`AI network timeout/error on ${modelToUse}:`, netErr.message);
+    if (isOpenRouter && retryCount < activeChain.length - 1) {
+      return callAPI(systemInstruction, messages, retryCount + 1, isVision, activeChain[retryCount + 1], disableTools, customTools);
+    }
+    if (!isVision && getActiveGroqKey()) {
+      return callGroqCompactFallback(systemInstruction, messages, disableTools, customTools);
+    }
+    throw new Error('⚠️ Временная задержка соединения с ИИ-сервисом. Попробуй ещё раз!');
+  }
 
   if (!res.ok) {
     const errorBody = await res.text();
-    console.error(`AI API Error (${res.status} on ${modelToUse}):`, errorBody);
-    let errMsg = `Provider returned error: HTTP ${res.status} ${errorBody.substring(0, 500)}`;
+    console.error(`AI API Error (${res.status} on ${modelToUse}):`, errorBody.slice(0, 400));
+    let errMsg = `HTTP ${res.status}`;
     try {
       const errJson = JSON.parse(errorBody);
       if (errJson.error && errJson.error.message) errMsg = errJson.error.message;
       else if (errJson.message) errMsg = errJson.message;
     } catch(e) {}
+
+    // 1. При 401/403 ("User not found" / мёртвый ключ) — мгновенно отправляем мёртвый ключ в карантин,
+    // подтягиваем живой ключ из Supabase и повторяем запрос (или сразу уходим на компактный Groq)!
+    if (res.status === 401 || res.status === 403 || /User not found|Invalid API key|Authentication/i.test(errMsg)) {
+      const nextValidKey = await quarantineAIKey(activeKey, `HTTP ${res.status}: ${errMsg.slice(0, 60)}`);
+      if (nextValidKey && retryCount < 3) {
+        return callAPI(systemInstruction, messages, retryCount + 1, isVision, forceModel, disableTools, customTools);
+      }
+      if (!isVision && getActiveGroqKey()) {
+        console.warn('[AI Router] OpenRouter вернул 401/403 — переключаюсь на компактный резерв Groq!');
+        return callGroqCompactFallback(systemInstruction, messages, disableTools, customTools);
+      }
+      throw new Error('⚠️ Ключ основного ИИ-провайдера требует обновления.');
+    }
     
-    // On 429/404/5xx/400 on OpenRouter, immediately switch to the next live fallback model (both Text and Vision chains!)
+    // 2. При 429/404/5xx/400 на OpenRouter — переключаемся по цепочке резервных моделей
     if ((res.status >= 500 || res.status === 429 || res.status === 404 || res.status === 400) && isOpenRouter && retryCount < activeChain.length - 1) {
       const nextFallback = activeChain[retryCount + 1] || 'openrouter/free';
       console.warn(`Switching to ${isVision ? 'vision ' : ''}fallback model: ${nextFallback} after status ${res.status} (${errMsg.slice(0, 80)})`);
       return callAPI(systemInstruction, messages, retryCount + 1, isVision, nextFallback, disableTools, customTools);
     }
 
-    // Check if key is rate-limited or unauthorized and we have a backup key in pool
-    if ((res.status === 401 || res.status === 402 || res.status === 403 || res.status === 429 || errMsg.includes('free-models-per-day') || errMsg.includes('Rate limit') || errMsg.includes('Authentication') || errMsg.includes('User not found')) && retryCount < 3) {
+    // 3. Ротация на другой валидный ключ OpenRouter при дневных лимитах
+    if ((res.status === 402 || res.status === 429 || errMsg.includes('free-models-per-day') || errMsg.includes('Rate limit')) && retryCount < 4) {
+      const prevKey = activeKey;
       const newKey = rotateAIKey();
-      if (newKey) {
-        console.warn(`[AI Key Rotation] Retrying callAPI with backup key #${currentKeyIndex + 1} after status ${res.status}...`);
-        return callAPI(systemInstruction, messages, retryCount + 1, isVision, forceModel, disableTools, customTools);
+      if (newKey && newKey !== prevKey) {
+        console.warn(`[AI Key Rotation] Retrying callAPI with backup key after status ${res.status}...`);
+        return callAPI(systemInstruction, messages, retryCount + 1, isVision, null, disableTools, customTools);
       }
     }
 
-    if ((res.status >= 500 || res.status === 429 || res.status === 404 || res.status === 401) && retryCount < 2) {
-      if (res.status >= 500) {
-        console.warn('Server error ' + res.status + '. Retrying in 2s...');
-        await new Promise(r => setTimeout(r, 2000));
-        return callAPI(systemInstruction, messages, retryCount + 1, isVision, forceModel, disableTools, customTools);
-      }
-      // OpenRouter sometimes returns "Provider returned error" for 429s, so we shouldn't strictly check the string
-      let waitTime = 20;
-      const matchM = errMsg.match(/try again in ([\d\.]+)m/);
-      const matchS = errMsg.match(/try again in ([\d\.]+)s/);
-      if (matchM && matchM[1]) waitTime = parseFloat(matchM[1]) * 60 + 1;
-      else if (matchS && matchS[1]) waitTime = parseFloat(matchS[1]) + 1;
-      
-      // If wait time is reasonable for a bot (<60s), just wait
-      if (waitTime <= 60 && !errMsg.includes('tokens per day')) {
-        console.warn(`Rate limit hit. Waiting ${waitTime}s...`);
-        await new Promise(r => setTimeout(r, waitTime * 1000));
-        return callAPI(systemInstruction, messages, retryCount + 1, isVision, forceModel, disableTools, customTools);
-      }
-      
-      throw new Error(`🛑 Лимит запросов (OpenRouter/Groq). Модели перегружены, подожди 30-60 секунд и повтори!`);
+    // 4. Если вся цепочка OpenRouter перегружена — для текстовых запросов мгновенно спасает компактный Groq (<8000 TPM)!
+    if (!isVision && getActiveGroqKey()) {
+      console.warn(`[AI Router] Вся цепочка OpenRouter недоступна (${res.status}) — отвечаю через компактный резерв Groq!`);
+      return callGroqCompactFallback(systemInstruction, messages, disableTools, customTools);
     }
-    
-    // Fallback if model fails to generate valid tool call JSON
-    if ((errMsg.includes('failed_generation') || errMsg.includes('Failed to call a function') || errMsg.includes('tool')) && retryCount < 1) {
-      console.warn('Groq failed_generation or tool error. Retrying safe-mode...');
-      
-      const lastUserMsg = [...messages].reverse().find(m => m.role === 'user');
-      const safeMessages = lastUserMsg ? [lastUserMsg] : [messages[messages.length - 1]];
-      
-      const fallbackRes = await fetch(AI_API_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${getActiveAIKey()}` },
-        body: JSON.stringify({
-          model: 'openrouter/free',
-          messages: [
-            { role: 'system', content: systemInstruction + '\nОТВЕЧАЙ ТОЛЬКО ОБЫЧНЫМ ТЕКСТОМ, ФУНКЦИИ И ИНСТРУМЕНТЫ ОТКЛЮЧЕНЫ.' },
-            ...safeMessages
-          ],
-          temperature: 0.3,
-          max_tokens: 1500
-        })
-      });
-      if (fallbackRes.ok) return fallbackRes.json();
-      
-      const fallbackErr = await fallbackRes.json().catch(() => ({}));
-      throw new Error(`Fallback failed: ${fallbackErr.error?.message || fallbackRes.statusText || errMsg}`);
-    }
-    
-    throw new Error(errMsg);
+
+    throw new Error('🛑 Лимит запросов ИИ. Модели временно перегружены, подожди 20–30 секунд и повтори!');
   }
 
   const jsonData = await res.json();
   const msgObj = jsonData?.choices?.[0]?.message;
+  if (msgObj?.content) {
+    msgObj.content = stripReasoningTags(msgObj.content);
+  }
   const hasContent = msgObj?.content && String(msgObj.content).trim().length > 0;
   const hasToolCalls = Array.isArray(msgObj?.tool_calls) && msgObj.tool_calls.length > 0;
-  if (!hasContent && !hasToolCalls && isOpenRouter && retryCount < activeChain.length - 1) {
-    const nextFallback = activeChain[retryCount + 1] || 'openrouter/free';
-    console.warn(`Empty 200 OK from ${modelToUse} (reasoning exhausted). Switching to ${nextFallback}...`);
-    return callAPI(systemInstruction, messages, retryCount + 1, isVision, nextFallback, disableTools, customTools);
+  if (!hasContent && !hasToolCalls && isOpenRouter) {
+    if (retryCount < activeChain.length - 1) {
+      const nextFallback = activeChain[retryCount + 1] || 'openrouter/free';
+      console.warn(`Empty 200 OK from ${modelToUse} (reasoning exhausted). Switching to ${nextFallback}...`);
+      return callAPI(systemInstruction, messages, retryCount + 1, isVision, nextFallback, disableTools, customTools);
+    }
+    if (!isVision && getActiveGroqKey()) {
+      return callGroqCompactFallback(systemInstruction, messages, disableTools, customTools);
+    }
   }
   return jsonData;
 }
@@ -9517,7 +9765,9 @@ bot.onText(/\/health/, async (msg) => {
 // ============================================
 
 async function transcribeAudio(buffer, filename) {
-  if (!GROQ_API_KEY) throw new Error("GROQ_API_KEY не задан в .env. Голосовые сообщения не работают.");
+  await ensureAIKeysLoaded();
+  const gKey = getActiveGroqKey();
+  if (!gKey) throw new Error("GROQ_API_KEY не задан. Голосовые сообщения временно недоступны.");
   
   const FormDataNode = require('form-data');
   const formData = new FormDataNode();
@@ -9527,7 +9777,7 @@ async function transcribeAudio(buffer, filename) {
   const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
     method: 'POST',
     headers: { 
-      'Authorization': `Bearer ${GROQ_API_KEY}`,
+      'Authorization': `Bearer ${gKey}`,
       ...formData.getHeaders()
     },
     body: formData.getBuffer()

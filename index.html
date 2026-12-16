@@ -307,7 +307,7 @@
 
   <!-- App modules -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-  <script src="config-env.js?v=6"></script>
+  <script src="config-env.js?v=7"></script>
   <script src="js/config.js?v=7"></script>
   <script src="js/prompts.js"></script>
   <script src="js/db.js?v=19"></script>
@@ -348,7 +348,7 @@
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
         if (window.caches) { caches.keys().then(ks => ks.forEach(k => caches.delete(k))); }
-        navigator.serviceWorker.register('./sw.js?v=38').then(registration => { registration.update();
+        navigator.serviceWorker.register('./sw.js?v=39').then(registration => { registration.update();
           console.log('ServiceWorker registration successful');
         }).catch(err => {
           console.log('ServiceWorker registration failed: ', err);
