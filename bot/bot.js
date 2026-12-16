@@ -12,6 +12,7 @@ const zlib = require('zlib');
 const JSZip = require('jszip');
 const cheerio = require('cheerio');
 const { buildStudentMemory, memoryForPrompt, offlineStudentReply, resolveStudentIntent, hydrateQueue, isDue, nextAttempt, serializeQueue, shouldNotify } = require('./lib/tutoring-memory');
+const { buildHomeworkArchiveRecord, extractHomeworkArchive, appendHomeworkArchive, markLateSubmission, formatHomeworkArchiveReport } = require('./lib/homework-archive');
 
 // Fix for Node.js 18+ fetch failing in Docker with incomplete IPv6 stacks
 dns.setDefaultResultOrder('ipv4first');
@@ -2637,6 +2638,8 @@ async function persistHwProgressPercent(lesson, pct, actor = null, st = null, op
         hw = `${hw.trim()} [ПРОГРЕСС_ДЗ:${pct}%]`.trim();
       }
     }
+    // Если работа продолжилась после зафиксированного дедлайна, сохраняем это как позднюю сдачу, не меняя исходный снимок.
+    if (extractHomeworkArchive(hw)) hw = markLateSubmission(hw);
     const { error: progressError } = await db.from('lessons').update({ homework: hw }).eq('id', lesson.id);
     if (progressError) throw new Error('Не удалось сохранить прогресс ДЗ: ' + progressError.message);
     lesson.homework = hw;
@@ -5721,7 +5724,7 @@ async function executeFunctionCall(name, args) {
           // Сохраняем все прикреплённые в приложении блоки ([ПРЕЗЕНТАЦИЯ_ТЕКСТ], [СЦЕНАРИЙ_УРОКА], [КАРТОЧКИ_ДЗ], [ПРЕЗЕНТАЦИЯ_ФАЙЛ], [МАТЕРИАЛЫ])!
           const oldHw = existingSched.homework || '';
           const preservedBlocks = [];
-          const blockRegex = /\[(ПРЕЗЕНТАЦИЯ_?ТЕКСТ|СЦЕНАРИЙ_?УРОКА|КАРТОЧКИ_?ДЗ|ПРЕЗЕНТАЦИЯ_?ФАЙЛ|КАСТОМНЫЙ_?ОТЧЕТ|ОТЧЕТ_?РОДИТЕЛЮ|ОС_ПО_ФОТО_[А-ЯA-Z_]+)\]:?[\s\S]*?\[\/\s*\1\s*\]/gi;
+          const blockRegex = /\[(ПРЕЗЕНТАЦИЯ_?ТЕКСТ|СЦЕНАРИЙ_?УРОКА|КАРТОЧКИ_?ДЗ|ПРЕЗЕНТАЦИЯ_?ФАЙЛ|КАСТОМНЫЙ_?ОТЧЕТ|ОТЧЕТ_?РОДИТЕЛЮ|ОС_ПО_ФОТО_[А-ЯA-Z_]+|АРХИВ_ДЗ)\]:?[\s\S]*?\[\/\s*\1\s*\]/gi;
           let mBlock;
           while ((mBlock = blockRegex.exec(oldHw)) !== null) {
             if (!homeworkToSave.includes(mBlock[0])) preservedBlocks.push(mBlock[0]);
@@ -5930,7 +5933,7 @@ async function executeFunctionCall(name, args) {
 
         let rawHw = target.homework || '';
         const preservedBlocks = [];
-        const blockRegex = /\[(ПРЕЗЕНТАЦИЯ_?ТЕКСТ|СЦЕНАРИЙ_?УРОКА|КАРТОЧКИ_?ДЗ|ПРЕЗЕНТАЦИЯ_?ФАЙЛ|ПРАВИЛО_?УРОКА|КАСТОМНЫЙ_?ОТЧЕТ|ОТЧЕТ_?РОДИТЕЛЮ|ОС_ПО_ФОТО_[А-ЯA-Z_]+|ДЕБРИФИНГ)\]:?[\s\S]*?\[\/\s*\1\s*\]/gi;
+        const blockRegex = /\[(ПРЕЗЕНТАЦИЯ_?ТЕКСТ|СЦЕНАРИЙ_?УРОКА|КАРТОЧКИ_?ДЗ|ПРЕЗЕНТАЦИЯ_?ФАЙЛ|ПРАВИЛО_?УРОКА|КАСТОМНЫЙ_?ОТЧЕТ|ОТЧЕТ_?РОДИТЕЛЮ|ОС_ПО_ФОТО_[А-ЯA-Z_]+|АРХИВ_ДЗ|ДЕБРИФИНГ)\]:?[\s\S]*?\[\/\s*\1\s*\]/gi;
         let mb;
         while ((mb = blockRegex.exec(rawHw)) !== null) preservedBlocks.push(mb[0]);
         const singleTags = rawHw.match(/\[(ДЗ_ПРОВЕРЕНО[A-ZА-Я0-9_]*|ДЗ_СДАНО[A-ZА-Я0-9_]*|ФОТО_ДЗ_СДАНО[A-ZА-Я0-9_]*|ПРОГРЕСС[A-ZА-Я0-9_]*:[^\]]+|ЦЕНА_УРОКА:[^\]]+|МАТЕРИАЛЫ:[^\n]*)\]/gi) || [];
@@ -12241,9 +12244,69 @@ function persistNotifiedEvents() {
 }
 const _origNotifiedAdd = notifiedEvents.add.bind(notifiedEvents);
 notifiedEvents.add = (...args) => { _origNotifiedAdd(...args); persistNotifiedEvents(); return notifiedEvents; };
+async function finalizeHomeworkBeforeUpcomingLessons(now = new Date()) {
+  const from = new Date(now.getTime() - 6 * 3600000);
+  const until = new Date(now.getTime() + 60 * 60000);
+  const { data: upcoming, error: upcomingError } = await db.from('lessons')
+    .select('*, students(*)')
+    .eq('status', 'Запланирован')
+    .gte('date', from.toISOString())
+    .lte('date', until.toISOString())
+    .order('date', { ascending: true });
+  if (upcomingError) throw new Error('Не удалось проверить ближайшие уроки для архива ДЗ: ' + upcomingError.message);
+
+  for (const nextLesson of (upcoming || [])) {
+    const st = nextLesson.students;
+    if (!st) continue;
+    const { data: history, error: historyError } = await db.from('lessons')
+      .select('id, student_id, date, topic, homework, status')
+      .eq('student_id', st.id)
+      .eq('status', 'Проведен')
+      .lt('date', nextLesson.date)
+      .order('date', { ascending: false })
+      .limit(20);
+    if (historyError) throw new Error(`Не удалось прочитать прошлые ДЗ ${st.name}: ${historyError.message}`);
+    const sourceLesson = (history || []).find(ls => lessonHadAssignedHwBot(ls.homework || '') && !extractHomeworkArchive(ls.homework || ''));
+    if (!sourceLesson) continue;
+
+    const summary = getHwCompletionSummary(st, sourceLesson);
+    const record = buildHomeworkArchiveRecord({ student: st, sourceLesson, nextLesson, summary, closedAt: now.toISOString() });
+    const report = formatHomeworkArchiveReport(record);
+    const doss = parseStudentDossierBot(st);
+    const parentIds = (doss.parentTgId || '').split(',').map(x => x.trim()).filter(Boolean);
+    let allParentsDelivered = true;
+    for (const parentId of parentIds) {
+      const key = `hw-final:${sourceLesson.id}:${nextLesson.id}:${parentId}`;
+      if (notifiedEvents.has(key)) continue;
+      const delivered = await bot.sendMessage(parentId, report, { parse_mode: 'Markdown' })
+        .then(() => true)
+        .catch(() => bot.sendMessage(parentId, report.replace(/\*/g, '')).then(() => true).catch(() => false));
+      if (delivered) notifiedEvents.add(key);
+      else allParentsDelivered = false;
+    }
+    if (parentIds.length > 0 && !parentIds.every(id => notifiedEvents.has(`hw-final:${sourceLesson.id}:${nextLesson.id}:${id}`))) {
+      allParentsDelivered = false;
+    }
+    if (!allParentsDelivered) continue;
+
+    const teacherKey = `hw-final:${sourceLesson.id}:${nextLesson.id}:teacher`;
+    if (!notifiedEvents.has(teacherKey)) {
+      const teacherDelivered = await bot.sendMessage(ADMIN_CHAT_ID, `${report}\n\n⏰ Следующий урок: ${new Date(nextLesson.date).toLocaleString('ru-RU', { timeZone: 'Europe/Minsk' })}`, { parse_mode: 'Markdown' })
+        .then(() => true).catch(() => false);
+      if (!teacherDelivered) continue;
+      notifiedEvents.add(teacherKey);
+    }
+
+    const archivedHomework = appendHomeworkArchive(sourceLesson.homework || '', record);
+    const { error: archiveError } = await db.from('lessons').update({ homework: archivedHomework }).eq('id', sourceLesson.id);
+    if (archiveError) throw new Error(`Не удалось сохранить архив ДЗ ${st.name}: ${archiveError.message}`);
+    console.log(`✅ Архив ДЗ сохранён: ${st.name}, ${record.overall.percent}% перед уроком ${nextLesson.id}`);
+  }
+}
 cron.schedule('* * * * *', async () => {
   try {
     await loadNotifiedEvents();
+    await finalizeHomeworkBeforeUpcomingLessons();
     const user = await getUser();
     if (!user) return;
     

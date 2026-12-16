@@ -1265,6 +1265,17 @@ const TutoringPage = {
           const lsTel = this.parseHomeworkBotTelemetry(ls.homework || '', studentName);
           const isDone = lsTel.isDone || lsTel.hasPhoto;
           const isChecked = lsTel.isChecked;
+          let archiveBadge = '';
+          const archiveMatch = (ls.homework || '').match(/\[АРХИВ_ДЗ\]:\s*([\s\S]*?)\s*\[\/АРХИВ_ДЗ\]/);
+          if (archiveMatch) {
+            try {
+              const archived = JSON.parse(archiveMatch[1]);
+              const pct = Number(archived?.overall?.percent) || 0;
+              const color = pct >= 75 ? 'var(--success)' : (pct > 0 ? '#d97706' : 'var(--danger)');
+              const late = archived?.late_submission_at ? ' • сдано позже' : '';
+              archiveBadge = `<span title="Итог зафиксирован перед следующим уроком" style="font-size:10.5px;background:var(--bg-hover);color:${color};font-weight:800;padding:2px 7px;border-radius:6px;flex-shrink:0;">🗄 Архив ДЗ: ${pct}%${late}</span>`;
+            } catch (_) {}
+          }
           if (displayHomework || isDone || isChecked || lsTel.pct > 0 || lsTel.hasCards) {
             const lsBarColor = isChecked
               ? 'linear-gradient(90deg, #10b981, #059669)'
@@ -1291,6 +1302,7 @@ const TutoringPage = {
                     <div style="position:absolute;top:0;bottom:0;left:75%;width:1.5px;background:rgba(15,23,42,0.28);"></div>
                   </div>
                   ${groupMini}
+                  ${archiveBadge}
                 </div>
               </div>
             `;
@@ -2678,7 +2690,7 @@ const TutoringPage = {
       if (!prefixTags.includes(m[0])) prefixTags.push(m[0]);
     }
     const suffixBlocks = [];
-    const blockRegex = /\[(ОС_ПО_ФОТО_[A-ZА-Я0-9_]+)\]:[\s\S]*?\[\/\1\]/gi;
+    const blockRegex = /\[(ОС_ПО_ФОТО_[A-ZА-Я0-9_]+|АРХИВ_ДЗ)\]:[\s\S]*?\[\/\1\]/gi;
     let bm;
     while ((bm = blockRegex.exec(rawHw)) !== null) {
       if (!suffixBlocks.includes(bm[0])) suffixBlocks.push(bm[0]);
