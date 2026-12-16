@@ -167,3 +167,13 @@ test('Telegram bindings and debrief writes require database confirmation',()=>{
   assert.match(source,/Не удалось сохранить итоги урока/);
   assert.match(source,/errorsSaveWarning/);
 });
+
+test('AI timeouts during body read fall back to Groq instead of a generic overload error',()=>{
+  const source=fs.readFileSync(path.join(__dirname,'..','bot.js'),'utf8');
+  assert.match(source,/jsonData = await res\.json\(\);\s*\}\s*catch \(bodyErr\)/);
+  assert.match(source,/AbortSignal\.timeout\(isVision \? 40000 : 25000\)/);
+  assert.match(source,/catch \(groqNetErr\)/);
+  const chainStart=source.indexOf('const FALLBACK_MODELS');
+  const chain=source.slice(chainStart,source.indexOf('];',chainStart));
+  assert.doesNotMatch(chain,/muse-ember/);
+});

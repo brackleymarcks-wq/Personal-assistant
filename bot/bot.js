@@ -109,8 +109,8 @@ const AI_MODEL = (useOpenRouterOverride || deadBotModels.includes(process.env.AI
   : process.env.AI_MODEL;
 const FALLBACK_MODELS = [
   'nvidia/nemotron-3-ultra-550b-a55b:free',
-  'meta/muse-ember-1.1:free',
   'nvidia/nemotron-3.5-super-vl:free',
+  'google/gemma-4-31b-it:free',
   'openrouter/free'
 ];
 const VISION_FALLBACK_MODELS = [
@@ -6402,7 +6402,13 @@ async function callGroqCompactFallback(systemInstruction, messages, disableTools
     });
   };
 
-  let gRes = await sendToGroq(Boolean(groqTools));
+  let gRes;
+  try {
+    gRes = await sendToGroq(Boolean(groqTools));
+  } catch (groqNetErr) {
+    console.error(`[Groq Fallback${isVision ? ' Vision' : ''}] network/timeout:`, groqNetErr.message);
+    throw new Error('⚠️ ИИ-сервис временно перегружен. Попробуй повторить запрос через 30 секунд!');
+  }
   if (!gRes.ok && groqTools) {
     const errTxt = await gRes.text().catch(() => '');
     console.warn(`[Groq Fallback] Tool call mode status ${gRes.status} (${errTxt.slice(0, 120)}). Retrying text-only compact mode...`);
@@ -6657,10 +6663,14 @@ async function callAPI(systemInstruction, messages, retryCount = 0, isVision = f
         max_tokens: 4096,
         ...(isOpenRouter ? { reasoning: { effort: 'low' } } : {})
       }),
-      signal: AbortSignal.timeout(40000)
+      signal: AbortSignal.timeout(isVision ? 40000 : 25000)
     });
   } catch (netErr) {
     console.warn(`AI network timeout/error on ${modelToUse}:`, netErr.message);
+    // Текстовый запрос завис на бесплатной модели — не ждём ещё 40 сек на следующей, а сразу отвечаем через быстрый Groq (~3 сек)
+    if (!isVision && getActiveGroqKey()) {
+      return callGroqCompactFallback(systemInstruction, messages, disableTools, customTools, false);
+    }
     if (isOpenRouter && retryCount < activeChain.length - 1) {
       return callAPI(systemInstruction, messages, retryCount + 1, isVision, activeChain[retryCount + 1], disableTools, customTools);
     }
@@ -6720,7 +6730,24 @@ async function callAPI(systemInstruction, messages, retryCount = 0, isVision = f
     throw new Error('🛑 Лимит запросов ИИ. Модели временно перегружены, подожди 20–30 секунд и повтори!');
   }
 
-  const jsonData = await res.json();
+  let jsonData;
+  try {
+    // Тайм-аут может сработать и во время чтения тела ответа (заголовки пришли, а модель ещё думает) —
+    // раньше это вылетало мимо всех резервов и Игорь получал «ИИ перегружен».
+    jsonData = await res.json();
+  } catch (bodyErr) {
+    console.warn(`AI body read timeout/error on ${modelToUse}:`, bodyErr.message);
+    if (!isVision && getActiveGroqKey()) {
+      return callGroqCompactFallback(systemInstruction, messages, disableTools, customTools, false);
+    }
+    if (isOpenRouter && retryCount < activeChain.length - 1) {
+      return callAPI(systemInstruction, messages, retryCount + 1, isVision, activeChain[retryCount + 1], disableTools, customTools);
+    }
+    if (getActiveGroqKey()) {
+      return callGroqCompactFallback(systemInstruction, messages, disableTools, customTools, isVision);
+    }
+    throw new Error('⚠️ Временная задержка соединения с ИИ-сервисом. Попробуй ещё раз!');
+  }
   const msgObj = jsonData?.choices?.[0]?.message;
   if (msgObj?.content) {
     msgObj.content = stripReasoningTags(msgObj.content);
