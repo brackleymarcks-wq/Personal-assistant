@@ -731,7 +731,6 @@ const Gemini = {
     const FALLBACK_MODELS = Array.from(new Set([
       primaryModel,
       'nvidia/nemotron-3-ultra-550b-a55b:free',
-      'meta/muse-ember-1.1:free',
       'nvidia/nemotron-3.5-super-vl:free',
       'openrouter/free'
     ]));
@@ -1353,7 +1352,8 @@ ${materialsBlock || 'Тема урока: "' + (currentLesson.topic || 'Общи
     const apiUrl = 'https://openrouter.ai/api/v1/chat/completions';
     const VISION_MODELS = [
       'nvidia/nemotron-3.5-super-vl:free',
-      'meta/muse-ember-1.1:free',
+      'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
+      'google/gemma-4-26b-a4b-it:free',
       'google/gemma-4-31b-it:free',
       'openrouter/free'
     ];
@@ -1450,7 +1450,8 @@ ${studentInfo}
     const apiUrl = 'https://openrouter.ai/api/v1/chat/completions';
     const VISION_MODELS = [
       'nvidia/nemotron-3.5-super-vl:free',
-      'meta/muse-ember-1.1:free',
+      'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
+      'google/gemma-4-26b-a4b-it:free',
       'google/gemma-4-31b-it:free',
       'openrouter/free'
     ];
